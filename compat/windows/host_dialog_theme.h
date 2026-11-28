@@ -167,6 +167,27 @@ static inline BOOL GesherHostBesidePath(const WCHAR* relative, WCHAR* path, SIZE
   return TRUE;
 }
 
+/* One font file into this process's private fonts, from memory: the file is read and
+ * closed at once, so an installer update can still replace it while this long-lived
+ * process (the Gesher device hosts these dialogs) runs. */
+static inline BOOL GesherHostAddFontFile(const WCHAR* path) {
+  HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == INVALID_HANDLE_VALUE) return FALSE;
+  LARGE_INTEGER size;
+  BOOL ok = GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024;
+  void* data = ok ? HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size.QuadPart) : NULL;
+  DWORD read = 0;
+  ok = data != NULL && ReadFile(file, data, (DWORD)size.QuadPart, &read, NULL)
+      && read == (DWORD)size.QuadPart;
+  CloseHandle(file);
+  DWORD fonts = 0;
+  /* GDI copies the data: the buffer is not needed after the call. */
+  if (ok) ok = AddFontMemResourceEx(data, read, NULL, &fonts) != NULL && fonts > 0;
+  if (data != NULL) HeapFree(GetProcessHeap(), 0, data);
+  return ok;
+}
+
 /* The Control Center's fonts (David Libre and IBM Plex Sans Hebrew, from ui-fonts),
  * loaded for this process only. All or nothing: when any file is missing the dialogs
  * keep Segoe UI, as before. Safe to call from several threads; the first one loads. */
@@ -186,8 +207,7 @@ static inline BOOL GesherHostLoadFonts(void) {
     if (lstrlenW(files[i]) + 10 >= 64) { ok = FALSE; break; }
     lstrcpyW(relative, L"ui-fonts\\");
     lstrcatW(relative, files[i]);
-    ok = GesherHostBesidePath(relative, path, MAX_PATH + 64)
-        && AddFontResourceExW(path, FR_PRIVATE, 0) > 0;
+    ok = GesherHostBesidePath(relative, path, MAX_PATH + 64) && GesherHostAddFontFile(path);
   }
   InterlockedExchange(&state, ok ? 2 : 3);
   return ok;
