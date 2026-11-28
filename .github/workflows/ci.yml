@@ -649,6 +649,9 @@ jobs:
       - name: CountryDetector contracts (AOSP android-16 Country, CountryDetector and ICountryDetector)
         run: python3 tools/test_country_detector_contracts.py --java-home "$JAVA_HOME"
 
+      - name: Wallpaper contracts (AOSP android-16 IWallpaperManager, a device without an Android wallpaper)
+        run: python3 tools/test_wallpaper_contracts.py --java-home "$JAVA_HOME"
+
       - name: Portable code relocation, shell ownership and native profile selection
         run: |
           python3 tools/test_portable_paths.py --java-home "$JAVA_HOME"

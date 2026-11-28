@@ -267,3 +267,16 @@
 שורת `chown failed: EPERM` מופיעה בלוגים של כל האפליקציות, גם של אלה שעברו, ואינה הסיבה לאף אחד מהכשלים.
 
 **הצעד הבא:** ל-Halachic Prayer Times יש סיבה מוגדרת: צריך לבדוק מה `WallpaperManager` מחזיר ב-Gesher ולהוסיף את מה שחסר, עם בדיקה שמוכיחה שהאפליקציה עולה. עבור שלוש האחרות צריך מידע נוסף: צילומי המסך מה-artifact, ו-`diagnoseLog` רחב יותר.
+
+## 16. תיקון: שירות `wallpaper` (28.11.2026)
+
+**הבעיה (סעיף 15):** ב-Halachic Prayer Times ה-`WallpaperManager` נוצר בלי `Globals`, כי הבנאי של `WallpaperManager` יוצר אותם רק כשיש שירות `wallpaper`. ב-Gesher לא היה כזה, ולכן `addOnColorsChangedListener` קרס ב-`NullPointerException` בהקמת ה-Application.
+
+**התיקון:** שירות stand-in חדש, `WallpaperService`, רשום ב-`Services.java` כ-`Context.WALLPAPER_SERVICE`. הוא מכשיר בלי טפט של אנדרואיד, ואינו מעמיד פנים שיש כזה: `isWallpaperSupported` ו-`isSetWallpaperAllowed` עונים false, שאילתות עונות "אין", רישום מאזין צבעים מתקבל ולא יופעל לעולם, ופעולה ששומרת או משנה טפט נכשלת ב-`SecurityException` ולא מדווחת הצלחה (עקרון התוצאות הכנות).
+
+**מה נבדק:** `tools/test_wallpaper_contracts.py` מקמפל את המחלקה ללא שינוי מול `android-all` 16 ומריץ 9 חוזים על JDK 21. כולם עברו מקומית. הבדיקה נוספה ל-`ci.yml` (עבודת `artifact-preflight`), ו-`50-services.ps1` מצפה עכשיו ל-`wallpaper` ברשימת השירותים.
+
+**מה לא נבדק:**
+- **שהאפליקציה עולה.** ‏`Services.java` לא מתקמפל כאן (חסרות תלויות ה-framework), ולא הרצתי כאן את Gesher. **ההוכחה היחידה תהיה ריצת ה-CI**, שבה Halachic Prayer Times רצה בקורפוס. ייתכן שאחרי התיקון תיכשל על סיבה אחרת.
+- ההנחה ש-`WallpaperManager` יוצר `Globals` כשיש שירות היא מהמימוש של AOSP בגרסה 16 ולא נבדקה מול הבייטקוד בסביבה הזאת.
+- אפליקציה שמצפה לטפט (לא רק למאזין צבעים) תקבל "לא נתמך", וזו הבחירה הכנה, אבל אינה פונקציונליות של טפט.

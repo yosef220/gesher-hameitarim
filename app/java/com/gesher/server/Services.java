@@ -235,6 +235,10 @@ public final class Services {
         // A device without a vibrator (hwsvc2, ADR 0051).
         services.put(Context.VIBRATOR_MANAGER_SERVICE, StandIn.of(
                 android.os.IVibratorManagerService.class, new VibratorManagerService()).asBinder());
+        // מכשיר בלי טפט של אנדרואיד (WallpaperService). בלי השירות, WallpaperManager נוצר בלי
+        // Globals, ו-addOnColorsChangedListener קורס ב-NullPointerException.
+        services.put(Context.WALLPAPER_SERVICE, StandIn.of(
+                android.app.IWallpaperManager.class, new WallpaperService()).asBinder());
         // Devices (docs/devices.md): location over Windows' location service.
         LocationManagerService location = new LocationManagerService(pm, am);
         services.put(Context.LOCATION_SERVICE, StandIn.of(android.location.ILocationManager.class,
