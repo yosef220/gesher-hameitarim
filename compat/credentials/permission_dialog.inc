@@ -58,11 +58,8 @@ static BOOL PermissionCreateControls(HWND dialog, PermissionDialogState* state) 
   if (!brand || !heading || !app || !package || !requested || !details || !deny || !allow) {
     return FALSE;
   }
-  GesherHostApplyFonts(dialog, &state->theme);
-  GesherHostUseCaption(details, &state->theme);
   GesherHostSetFont(heading, &state->heading_font, 145, FW_SEMIBOLD);
   GesherHostSetFont(brand, &state->brand_font, 110, FW_BOLD);
-  GesherHostThemeControls(dialog, &state->theme);
   return TRUE;
 }
 
@@ -90,7 +87,6 @@ static INT_PTR CALLBACK PermissionDialogProc(HWND dialog, UINT message, WPARAM w
   }
   if (state == NULL) return FALSE;
   if (message == GESHER_HOST_REFONT) {
-    GesherHostApplyFonts(dialog, &state->theme);
     GesherHostSetFont(GetDlgItem(dialog, PERMISSION_HEADING), &state->heading_font, 145, FW_SEMIBOLD);
     GesherHostSetFont(GetDlgItem(dialog, PERMISSION_BRAND), &state->brand_font, 110, FW_BOLD);
     return TRUE;
