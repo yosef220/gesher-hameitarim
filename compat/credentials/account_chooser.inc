@@ -149,7 +149,7 @@ static BOOL AccountChooserCreateControls(HWND dialog, AccountChooserState* state
     return FALSE;
   }
   GesherHostApplyFonts(dialog, &state->theme);
-  GesherHostSetFont(prompt, &state->heading_font, 145, FW_SEMIBOLD);
+  GesherHostSetFont(prompt, &state->heading_font, 135, FW_SEMIBOLD);
   GesherHostSetFont(brand, &state->brand_font, 100, FW_BOLD);
   GesherHostThemeControls(dialog, &state->theme);
   return TRUE;
@@ -198,7 +198,7 @@ static INT_PTR CALLBACK AccountChooserDialog(HWND dialog, UINT message, WPARAM w
   if (message == GESHER_HOST_REFONT) {
     GesherHostApplyFonts(dialog, &state->theme);
     GesherHostSetFont(GetDlgItem(dialog, ACCOUNT_CHOOSER_PROMPT), &state->heading_font,
-                      145, FW_SEMIBOLD);
+                      135, FW_SEMIBOLD);
     GesherHostSetFont(GetDlgItem(dialog, ACCOUNT_CHOOSER_BRAND), &state->brand_font,
                       100, FW_BOLD);
     return TRUE;

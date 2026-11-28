@@ -59,6 +59,7 @@ static BOOL BackgroundCreateControls(HWND dialog, BackgroundDialogState* state) 
     return FALSE;
   }
   GesherHostApplyFonts(dialog, &state->theme);
+  GesherHostUseCaption(details, &state->theme);
   GesherHostSetFont(heading, &state->heading_font, 145, FW_SEMIBOLD);
   GesherHostSetFont(brand, &state->brand_font, 110, FW_BOLD);
   GesherHostThemeControls(dialog, &state->theme);

@@ -36,7 +36,11 @@ typedef struct {
   HBRUSH input;
   BOOL high_contrast;
   BOOL dark;
-  HFONT body; /* the body font of the dialog's own controls; see GesherHostApplyFonts */
+  /* The fonts of the dialog's own controls, by role (see GesherHostApplyFonts):
+   * body text, button labels and the small technical text. */
+  HFONT body;
+  HFONT button;
+  HFONT caption;
 } GesherHostTheme;
 
 /* A token role in the theme's mode: GESHER_HOST_ROLE(theme, INK) is
@@ -129,7 +133,11 @@ static inline void GesherHostThemeReleaseBrushes(GesherHostTheme* theme) {
 static inline void GesherHostThemeDispose(GesherHostTheme* theme) {
   GesherHostThemeReleaseBrushes(theme);
   if (theme->body != NULL) DeleteObject(theme->body);
+  if (theme->button != NULL) DeleteObject(theme->button);
+  if (theme->caption != NULL) DeleteObject(theme->caption);
   theme->body = NULL;
+  theme->button = NULL;
+  theme->caption = NULL;
 }
 
 static inline HBRUSH GesherHostSurface(const GesherHostTheme* theme) {
@@ -187,6 +195,7 @@ static inline BOOL GesherHostLoadFonts(void) {
 
 /* The window's own DPI (per-monitor aware hosts), else the DC's system DPI. */
 static inline int GesherHostDpi(HWND window, HDC dc);
+static inline BOOL GesherHostIsClass(HWND window, const WCHAR* klass);
 
 /* A font of the type scale (gesher_tokens.h): a size in pixels at 96 DPI, a weight
  * and whether it is the display face. The caller owns it. Without the loaded files
@@ -222,12 +231,14 @@ static inline HFONT GesherHostTokenFont(HWND window, int size_px, int weight, BO
 }
 
 /* An owned font for one control, by role. Callers pass the size they have always
- * passed (percent of the dialog font): 140 and up is the dialog's heading, below
- * that the brand line. Both are David Libre; the body is IBM Plex Sans Hebrew. */
+ * passed (percent of the dialog font): 140 and up is the dialog's heading (the type
+ * scale's section size), 120 to 139 a compact heading that may wrap to two lines,
+ * below that the brand line. All David Libre; the body is IBM Plex Sans Hebrew. */
 static inline void GesherHostSetFont(HWND control, HFONT* owned, int scale, LONG weight) {
   (void)weight;
   if (control == NULL) return;
-  HFONT font = scale >= 140 ? GesherHostTokenFont(control, 18, 500, TRUE)
+  HFONT font = scale >= 140 ? GesherHostTokenFont(control, GESHER_TYPE_SECTION_SIZE, 500, TRUE)
+             : scale >= 120 ? GesherHostTokenFont(control, 18, 500, TRUE)
                             : GesherHostTokenFont(control, 15, 700, TRUE);
   if (font == NULL) return;
   SendMessageW(control, WM_SETFONT, (WPARAM)font, TRUE);
@@ -236,28 +247,60 @@ static inline void GesherHostSetFont(HWND control, HFONT* owned, int scale, LONG
 }
 
 typedef struct {
-  HFONT body, previous, dialog;
+  HFONT body, button, caption;            /* the new fonts */
+  HFONT old_body, old_button, old_caption; /* the ones they replace */
+  HFONT dialog;                            /* the dialog's own font */
 } GesherHostFontCall;
 
 static inline BOOL CALLBACK GesherHostApplyBodyFont(HWND control, LPARAM lparam) {
   GesherHostFontCall* call = (GesherHostFontCall*)lparam;
   HFONT current = (HFONT)SendMessageW(control, WM_GETFONT, 0, 0);
-  /* Only the controls that still have the dialog's font or the previous body font:
-   * the heading and the brand line own theirs. */
-  if (current == NULL || current == call->dialog || current == call->previous)
-    SendMessageW(control, WM_SETFONT, (WPARAM)call->body, TRUE);
+  if (current != NULL && current != call->dialog && current != call->old_body
+      && current != call->old_button && current != call->old_caption)
+    return TRUE; /* the heading and the brand line own theirs */
+  if (current == call->old_caption) {
+    SendMessageW(control, WM_SETFONT, (WPARAM)call->caption, TRUE);
+    return TRUE;
+  }
+  /* Owner-drawn buttons are the dialogs' action buttons: their labels are one
+   * weight heavier than the body, so they read on both the brand and the surface. */
+  BOOL action = GesherHostIsClass(control, L"Button")
+      && (GetWindowLongW(control, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW;
+  SendMessageW(control, WM_SETFONT, (WPARAM)(action ? call->button : call->body), TRUE);
   return TRUE;
 }
 
-/* Body text in the type scale's body size: call after the dialog's controls are
- * created (and again on GESHER_HOST_REFONT, before the owned heading fonts). */
+/* The fonts of the type scale for the dialog's controls: body text in the body size,
+ * button labels one weight heavier, and the small technical text (see
+ * GesherHostUseCaption) in the caption size. Call after the dialog's controls are
+ * created, and again on GESHER_HOST_REFONT before the owned heading fonts. */
 static inline void GesherHostApplyFonts(HWND dialog, GesherHostTheme* theme) {
-  HFONT body = GesherHostTokenFont(dialog, GESHER_TYPE_BODY_SIZE, GESHER_TYPE_BODY_WEIGHT, FALSE);
-  if (body == NULL) return;
-  GesherHostFontCall call = {body, theme->body, (HFONT)SendMessageW(dialog, WM_GETFONT, 0, 0)};
+  GesherHostFontCall call = {
+    GesherHostTokenFont(dialog, GESHER_TYPE_BODY_SIZE, GESHER_TYPE_BODY_WEIGHT, FALSE),
+    GesherHostTokenFont(dialog, GESHER_TYPE_BODY_SIZE, 500, FALSE),
+    GesherHostTokenFont(dialog, GESHER_TYPE_CAPTION_SIZE, GESHER_TYPE_CAPTION_WEIGHT, FALSE),
+    theme->body, theme->button, theme->caption,
+    (HFONT)SendMessageW(dialog, WM_GETFONT, 0, 0)};
+  if (call.body == NULL || call.button == NULL || call.caption == NULL) {
+    if (call.body != NULL) DeleteObject(call.body);
+    if (call.button != NULL) DeleteObject(call.button);
+    if (call.caption != NULL) DeleteObject(call.caption);
+    return;
+  }
   EnumChildWindows(dialog, GesherHostApplyBodyFont, (LPARAM)&call);
   if (theme->body != NULL) DeleteObject(theme->body);
-  theme->body = body;
+  if (theme->button != NULL) DeleteObject(theme->button);
+  if (theme->caption != NULL) DeleteObject(theme->caption);
+  theme->body = call.body;
+  theme->button = call.button;
+  theme->caption = call.caption;
+}
+
+/* A control whose text is technical (permission identifiers, package names in
+ * a list) in the caption size, so a long identifier fits its box. */
+static inline void GesherHostUseCaption(HWND control, const GesherHostTheme* theme) {
+  if (control != NULL && theme->caption != NULL)
+    SendMessageW(control, WM_SETFONT, (WPARAM)theme->caption, TRUE);
 }
 
 /* The common controls of a dark dialog take their dark visual styles, so that scroll
