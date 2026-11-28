@@ -98,6 +98,7 @@ if args.source_ref:
    sources.append(target)
 else:
  sources+=sorted((root/'app/java/android/net/http').glob('*.java'))
+ sources+=sorted((root/'app/java/org/brotli/dec').glob('*.java'))
 sources+=[root/'tests/net/HttpEngineProtocolPolicyTest.java', root/'tests/net/HttpEngineTlsPolicyHostTest.java']
 sources+=[root/'tests/net/HttpEngineCacheTest.java',root/'tests/net/HttpEngineConnectionLifetimeTest.java']
 sources+=[root/'tests/net/HttpEngineReadBufferTest.java']
