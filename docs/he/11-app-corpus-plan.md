@@ -250,3 +250,20 @@
 - `test-desktop` על windows-2025, בדיקת `52-surfaces.ps1` שורה 366: ‏`ReadAllBytes` על `com.gesher.surfaceapp.log` נכשל כי הקובץ בשימוש בתהליך אחר, אחרי שבדיקות המשטחים שלפניה עברו. אותה עבודה על windows-2022 עברה.
 
 שני הכשלים האלה לא מופיעים בריצה הראשונה (45994786897, כל העבודות הצליחו), על קוד שלא שונה ביניהן מלבד תיקון הדוח של הקורפוס. **לא הרצתי אותם שוב כדי לאשר שהם לא יציבים.**
+
+## 15. הריצה השלישית, עם `diagnoseLog` (28.11.2026)
+
+**הריצה:** [46184561068](https://github.com/yosef220/gesher-hameitarim/actions/runs/46184561068) על `7eb9fcbf5`. כל 75 העבודות הצליחו ו-6 דולגו, כולל שתי העבודות שנכשלו בריצה הקודמת (`artifact-preflight` ו-`test-desktop` על windows-2025). זה מחזק את ההערכה שהן היו תקלות סביבה, אבל ריצה אחת ירוקה אינה הוכחה. הפלט נקרא מהלוג של windows-2022; את windows-2025 לא קראתי.
+
+**מה נמצא:**
+
+| אפליקציה | ממצא | פירוש |
+|---|---|---|
+| Halachic Prayer Times | `Caused by: NullPointerException: Attempt to invoke virtual method 'void android.app.WallpaperManager$Globals.addOnColorsChangedListener(...)'` | האפליקציה קורסת בהקמת `ZmanimApplication`. ‏`WallpaperManager.Globals` חוזר ריק, כלומר חסר שירות או stand-in של WallpaperManager. **זה פער אמיתי ב-Gesher**, ולא כשל של הרנר. |
+| Hebrew Calendar | `SecurityException: Network jobs require ACCESS_NETWORK_STATE` מ-`TextPrefetch`, ב-JobScheduler | האפליקציה מתזמנת עבודת רשת בלי ההרשאה (ב-APK שלה יש רק INTERNET). ייתכן שהחריג הזה אמיתי גם באנדרואיד ושהאפליקציה מטפלת בו. **הוא לא מסביר למה התהליך לא נסגר תוך 120 שניות**, ולכן הסיבה לכשל עדיין לא ידועה. |
+| Compose Stopwatch | רק אזהרות `chown failed: EPERM` | הלוג לא מסביר את אפס פיקסלי הטקסט. |
+| iTracing2 | רק אזהרות `chown failed: EPERM` | הלוג לא מסביר את כשל `PrintWindow`. |
+
+שורת `chown failed: EPERM` מופיעה בלוגים של כל האפליקציות, גם של אלה שעברו, ואינה הסיבה לאף אחד מהכשלים.
+
+**הצעד הבא:** ל-Halachic Prayer Times יש סיבה מוגדרת: צריך לבדוק מה `WallpaperManager` מחזיר ב-Gesher ולהוסיף את מה שחסר, עם בדיקה שמוכיחה שהאפליקציה עולה. עבור שלוש האחרות צריך מידע נוסף: צילומי המסך מה-artifact, ו-`diagnoseLog` רחב יותר.
