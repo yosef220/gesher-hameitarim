@@ -18,13 +18,14 @@ STREAM = "1b2705f82d0e781373e50456bb0ee967a8bc6601f1183b67190a1b2d84542627415ce8
 HARNESS = """
 import org.brotli.dec.BrotliInputStream;
 import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 public class H {
     public static void main(String[] a) throws Exception {
         byte[] in = new byte[a[0].length() / 2];
         for (int i = 0; i < in.length; i++) in[i] = (byte) Integer.parseInt(a[0].substring(2 * i, 2 * i + 2), 16);
-        String out = new String(new BrotliInputStream(new ByteArrayInputStream(in)).readAllBytes(), StandardCharsets.UTF_8);
-        System.out.print(out.equals(a[1]) ? "OK" : "DIFFERENT");
+        byte[] out = new BrotliInputStream(new ByteArrayInputStream(in)).readAllBytes();
+        StringBuilder hex = new StringBuilder();
+        for (byte b : out) hex.append(String.format("%02x", b & 255));
+        System.out.print(hex);
     }
 }
 """
@@ -39,10 +40,10 @@ class BrotliDecoder(unittest.TestCase):
             (tmp / "H.java").write_text(HARNESS, encoding="utf-8")
             subprocess.run(["javac", "--release", "11", "-nowarn", "-encoding", "UTF-8", "-d", str(tmp), *sources, str(tmp / "H.java")],
                            check=True, capture_output=True)
-            expected = "שלום מיתר, Hello Brotli. " * 40
-            run = subprocess.run(["java", "-Dfile.encoding=UTF-8", "-cp", str(tmp), "H", STREAM, expected],
-                                 check=True, capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(run.stdout.strip(), "OK")
+            expected = ("שלום מיתר, Hello Brotli. " * 40).encode("utf-8")
+            # רק ASCII בשורת הפקודה: Windows משבש עברית בארגומנטים.
+            run = subprocess.run(["java", "-cp", str(tmp), "H", STREAM], check=True, capture_output=True, text=True)
+            self.assertEqual(bytes.fromhex(run.stdout.strip()), expected)
 
     def test_transport_accepts_br_and_uses_decoder(self):
         text = (ROOT / "app/java/android/net/http/Http2Transport.java").read_text(encoding="utf-8")
