@@ -315,3 +315,19 @@
 - איך iTracing2 מתנהגת על אנדרואיד אמיתי בלי Bluetooth.
 
 **מה הצעד הבא, לפי הערך:** Hebrew Calendar, כי אם זה באג של Gesher (תהליך שלא יוצא אחרי סגירת החלון), הוא עלול לפגוע באפליקציות רבות עם WorkManager. כדאי לבדוק באפליקציה קטנה משלנו עם WorkManager.
+
+## 19. Hebrew Calendar: תיקון הממצא, זו לא תקלה של Gesher (29.11.2026)
+
+**תיקון לסעיף 18.** שם כתבתי ש-Hebrew Calendar "כנראה" מראה באג מחזור חיים של Gesher, כי התהליך נשאר חי אחרי סגירת החלון, ושלא נמצאה שורת foreground service. **הפעם קראתי את `system_server.log` של אותה ריצה** (בסעיף 18 חיפשתי רק בלוגים של האפליקציה, ושורות השירותים נמצאות בלוג של שרת המערכת). מה שנמצא:
+
+- ‏`startService com.hebrewcal/.service.CalendarNotificationService from com.hebrewcal (foreground)` ו-`setServiceForeground ... foreground, notification 1001`: האפליקציה מפעילה בהפעלה **שירות foreground** שמציג התראה קבועה ("תאריך עברי וזמנים על מסך הנעילה", ערוץ `hebrew_calendar_lockscreen_v3`).
+- אחרי שה-Activity נהרס: `process 8092 died` (הרנר הרג אותו אחרי 120 שניות), ומיד `restarting service ... CalendarNotificationService after 1000 ms` ופתיחת תהליך חדש (pid 3184) בשביל השירות. השירות מחזיר `START_STICKY` (`result 1`).
+- בנוסף, האפליקציה קבעה התראת `RTC_WAKEUP` (`MIDNIGHT_REFRESH`) לחצות.
+
+**מה זה אומר:** `keepsAlive` ב-`ActivityManagerService` (שירות, מקלט או לקוח provider) מחזיק תהליך עם שירות. כך באנדרואיד: אפליקציה עם foreground service ממשיכה לרוץ אחרי שסוגרים את החלון, והשירות עם `START_STICKY` מופעל מחדש. **Gesher מתנהג כמו אנדרואיד, והאפליקציה פועלת כמתוכנן.** הרנר הוא שמצפה (`CloseAndWait` בודק `the process ... ended` ושהתהליך אינו חי) שכל תהליך יסתיים אחרי הסגירה, וההנחה הזאת לא נכונה לאפליקציה עם שירות foreground.
+
+**מה השתנה:** ב-`apps-corpus-a.json`, ה-`knownFailure` של `com.hebrewcal` מתאר עכשיו את הסיבה הזאת. אין שינוי בקוד של Gesher.
+
+**מה לא נעשה, ולמה:** לא שיניתי את הרנר. הפתרון הנכון הוא אפשרות במניפסט (למשל `keepsRunning`) שבה הרנר מוודא שהחלון נסגר (`window ... removed`) ושה-Activity נהרס, במקום לדרוש סיום תהליך, ואז מנקה את התהליך בעצמו. `CloseAndWait` מכוסה בבדיקות מוגנות (`performance-ownership.test.ps1`), ואין כאן `pwsh` להריץ או לפרסר שינוי. שינוי בלי אימות עלול לשבור את כל עבודת ה-`e2e`. אם מאשרים, אפשר לבצע אותו ולהריץ CI.
+
+**מה לא נבדק:** שהשירות באמת מחזיק את התהליך חי (זה מוסק מהלוג, לא נבדק בהרצה נפרדת עם סגירה והמתנה), ושההתנהגות זהה ל-Android אמיתי. ההשוואה לאנדרואיד היא לפי הקוד של `keepsAlive` והתיעוד שלו.
