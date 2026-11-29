@@ -363,6 +363,10 @@ void Window::Run(std::wstring title, int width, int height) {
                               r.bottom - r.top, static_cast<HWND>(owner_hwnd_), nullptr,
                               GetModuleHandleW(nullptr), this);
   const DWORD create_error = hwnd == nullptr ? GetLastError() : 0;
+  // גשר המיתרים: כותרת בצבעי מסך הפתיחה, כך שהחלון ממשיך אותו בלי קפיצה.
+  if (hwnd != nullptr && !popup_) {
+    window_presentation::ApplyFrameCaption(hwnd, window_presentation::CurrentFrameLook());
+  }
   if (hwnd != nullptr && !popup_) {
     std::wstring id = ProcessAppUserModelId();
     if (!id.empty() && SUCCEEDED(SetWindowAppUserModelId(hwnd, id))) {
@@ -793,6 +797,15 @@ intptr_t Window::HandleMessage(unsigned msg, uintptr_t wparam, intptr_t lparam) 
     }
     case WM_MOVE:
       if (input_pane_screen_[3] > input_pane_screen_[1]) UpdateInputPane();
+      return -1;
+    case WM_SETTINGCHANGE:
+      // החלפת בהיר/כהה או ניגודיות גבוהה: הכותרת והסרגל מתעדכנים בלי להפעיל מחדש את האפליקציה.
+      // ההודעה ממשיכה גם לברירת המחדל, כמו קודם.
+      if (!popup_ && window_presentation::IsThemeSettingChange(wparam, lparam)) {
+        window_presentation::RefreshFrameLook();
+        window_presentation::ApplyFrameCaption(hwnd, window_presentation::CurrentFrameLook());
+        PaintBackBar(hwnd);
+      }
       return -1;
     case WM_NCCALCSIZE:
     case WM_NCHITTEST:
