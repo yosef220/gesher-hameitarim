@@ -9,6 +9,7 @@
 | [מרוץ תזמון בצפייה בפרישה של DNS](#מרוץ-תזמון-בצפייה-בפרישה-של-dns) | תוקן, יצא ב-1.2.2 | ריצה אחת ב-CI, ועוד אחת ב-40 הרצות מקומיות |
 | [`aot2`: זמן עלייה עם תמונת הפרופיל ב-JIT](#aot2-זמן-עלייה-עם-תמונת-הפרופיל-ב-jit) | **פתוח**: סיבת העיכוב לא נחקרה | 1 מתוך 9 משימות שנבדקו |
 | [`HTTP 429` בהורדת android-all](#http-429-בהורדת-android-all) | תוקן בענף נושא בתור, עוד לא בגרסה | שתי ריצות של ענפים אחרים (לא אצלנו) |
+| [בדיקות Windows בניסיונות המוקדמים של `v1.0.0` ו-`v1.1.0`](#בדיקות-windows-בניסיונות-המוקדמים-של-v100-ו-v110) | **פתוח**, לא נחקר (המצלמה תוקנה ב-1.2.0) | 26-27.11; מאז לא נראו בריצות התגים |
 | [אובדן תקשורת עם הרץ במשימה `package`](#אובדן-תקשורת-עם-הרץ-במשימה-package) | פתוח, תשתית | ריצה אחת ב-CI |
 
 ## מרוץ תזמון בצפייה בפרישה של DNS
@@ -61,6 +62,28 @@
 - **פער נוסף שהבדיקה של התיקון תפסה:** כשהחיבור נקטע באמצע הגוף, `urllib` מחזיר את מה שהגיע בלי חריגה. הקובץ החתוך היה נשמר ונכשל באימות ה-SHA-256 בלי ניסיון חוזר. עכשיו מספר הבתים נבדק מול `Content-Length`.
 - **אימות:** `tools/test_android_all_download.py` (חדש): שרת מקומי שמדמה את התרחישים, ‏12 בדיקות, כולן עוברות, כולל הנתיב המלא של `jar()`. הורדה אמיתית מ-Maven Central (197 מגה-בייט, ‏12 שניות, SHA-256 תקין), ו-`test_country_detector_contracts.py` האמיתית עוברת (53 בדיקות). **לא אומת:** ריצה ב-CI. הבדיקה החדשה לא מחוברת ל-`ci.yml` (קיימות נעיצות של הסכום שלו, למשל ב-`tools/net-udp-component/source.json`, ושינוי בו דורש הפקה מחדש), והיא רצה ידנית.
 - **לא נחקר:** האם מטמון של ה-JAR ב-CI (`actions/cache`) עדיף על ניסיונות חוזרים. בנוסף, `tools/test_bitmap_shared.py`, ‏`tools/test_regex_scaling.py` ו-`tools/test_sqlite_paths.py` מורידים גם הם מארחים חיצוניים ב-`urlopen` עם הפסקת זמן ובלי ניסיון חוזר. זה אותו דפוס בקוד, אבל לא ראיתי כשל בהם, ולכן לא נגעתי.
+
+## בדיקות Windows בניסיונות המוקדמים של `v1.0.0` ו-`v1.1.0`
+
+- **מה הראיה לאי-יציבות:** ה-CI של התג `v1.0.0` ([45801774998](https://github.com/yosef220/gesher-hameitarim/actions/runs/45801774998), על `c8c1b44c3`) הצליח רק בניסיון הרביעי, **על אותו קומיט**, ובכל אחד משלושת הניסיונות הכושלים נכשלה משימת Windows אחרת. קומיט שנכשל ועובר בלי שינוי הוא כשל לא דטרמיניסטי. ה-CI של `v1.1.0` ([45915505133](https://github.com/yosef220/gesher-hameitarim/actions/runs/45915505133), על `f50a5b7a2`) נכשל בניסיון 1 והצליח בניסיון 2, ואילו ריצת המועמד על אותו קומיט ([45883885629](https://github.com/yosef220/gesher-hameitarim/actions/runs/45883885629)) הצליחה בניסיון הראשון.
+
+| ריצה / ניסיון | משימה | הבדיקה שנכשלה (מהלוג) |
+|---|---|---|
+| `v1.0.0` ניסיון 1 | `test-windowing (windows-2022)` | `epoll probe`: "nested epoll: periodic gettime itself is not a notification", "periodic expiry after gettime is a new unread edge", ועוד שורה אחת (errno 11) |
+| `v1.0.0` ניסיון 1 | `test-contracts (windows-2025)` | "services: ComponentCaller identity, URI access, callbacks, relaunch and delegated delivery" |
+| `v1.0.0` ניסיון 1 | `test-native (windows-2025)` | המשימה נכשלה בלי צעד שנכשל (ראו ההערה מתחת לטבלה) |
+| `v1.0.0` ניסיון 2 | `test-desktop (windows-2022)` | "surfaces: video scaling (Gesher device with Binder producer)": ארבעת השלבים, "no window read-back" |
+| `v1.0.0` ניסיון 2 | `test-services (windows-2022)` | "devices: camera (Gesher device): ACTION_IMAGE_CAPTURE resolves to Gesher Camera ..." |
+| `v1.0.0` ניסיון 3 | `test-windowing (windows-2025)` | "windows3: Activity.moveTaskToBack minimizes its window ..." (דרישת קדם: "background-denial prerequisite") |
+| `v1.0.0` ניסיון 3 | `test-native (windows-2025)` | אותות: "realtime signals windows-posix handler", "sigsuspend returns EINTR after handler", ועוד שתי שורות על מחסנית חלופית ומסכה |
+| `v1.1.0` ניסיון 1 | `test-media (windows-2025)` | "media3 (single process): MediaRecorder, video from the camera": **תועד ותוקן ב-1.2.0** ([27.11 ביומן האינטגרציה](06-integration-log.md)) |
+| `v1.1.0` ניסיון 1 | `test-services (windows-2022)` | המשימה נכשלה בלי צעד שנכשל |
+| מועמד `89f2efda7` ניסיון 1 (25.11) | `test-media (windows-2025)` | נכשל בצעד "Verify and stage the complete core supplier bundle" ואז "No files were found: results.txt", כלומר המשימה לא הגיעה לתוצאות |
+
+- **מה אפשר לומר:** הכשלים מפוזרים על שישה סוגי משימות Windows ועל שבע בדיקות שונות (epoll, ‏ComponentCaller, סקיילינג וידאו, מצלמה, ‏`moveTaskToBack`, אותות ו-`MediaRecorder`), בלי נושא משותף נראה לעין. משימות שנכשלו בלי צעד שנכשל נראות כמו אובדן הרץ שתועד למעלה, אבל לא קראתי את ההערות שלהן, ולכן זו השערה.
+- **מה נראה מאז:** ריצות התגים `v1.2.0`, ‏`v1.2.1` ו-`v1.2.2` עברו כולן בניסיון הראשון (אלה שלוש ריצות בלבד, ולכן זו לא ראיה חזקה), והכשלים בריצות המועמדים מאז הם אלה שבסעיפים האחרים במסמך. הקוד השתנה בין 26.11 ל-29.11, ובין היתר התיקון של המצלמה ותיקוני היציבות ב-1.2.0 (הלוח והחלון הקדמי, מפקד התהליכים, ‏SQLite ו-TSF), ולכן אי אפשר לדעת אם הבדיקות האחרות תוקנו או פשוט לא נכשלו.
+- **מה לא נחקר:** הסיבה לאף אחד מהכשלים, מלבד זה של המצלמה. לא ניסיתי לשחזר אותם מקומית (הם דורשים Windows), ולא הרצתי אותם שוב ב-CI במטרה למדוד תדירות.
+- **הצעד הבא, אם נחליט להשקיע:** להריץ את המשימות האלה כמה פעמים על `product` ולמדוד תדירות כשל לכל בדיקה, ורק אז לבחור במה לטפל.
 
 ## אובדן תקשורת עם הרץ במשימה `package`
 
