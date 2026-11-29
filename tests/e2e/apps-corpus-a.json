@@ -37,7 +37,8 @@
         "#483"
       ],
       "why": "ל-iTag ו-iSee דרך Bluetooth LE: מבקשת BLUETOOTH, ‏BLUETOOTH_ADMIN ומיקום (כולל ברקע), ושירות בחזית. בלי ספריות נייטיב. מסלול הסריקה והחיבור שבו קרסו (#326, #327).",
-      "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create"
+      "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create",
+      "knownFailure": "לא נוצר חלון ראשי: רק Toast (מוצג 2 שניות) ושירות BluetoothLEService שעולה. הרנר בחר ב-Toast כחלון הראשון, ו-PrintWindow נכשל עליו. לא ידוע אם האפליקציה מסיימת את עצמה בכוונה (למשל בגלל חוסר Bluetooth) או שכשל."
     },
     {
       "package": "com.dosse.airpods",
@@ -159,7 +160,8 @@
       "capability": "Jetpack Compose",
       "issues": [],
       "why": "שעון עצר ב-Jetpack Compose לפי תיאור F-Droid: ספריות נייטיב arm64 (androidx.graphics.path, ‏datastore), ‏FOREGROUND_SERVICE והתראות.",
-      "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create"
+      "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create",
+      "knownFailure": "האפליקציה מציירת תקין (כותרת ו-0.00), אבל מעליה נפתח דיאלוג מודאלי בחלון popup נפרד (384x612, עם עמעום 0.6). הצילום קולט רק את החלון הראשי העמום, ולכן הרנר סופר אפס פיקסלי טקסט. כשל של הרנר ולא של האפליקציה. הפתרון דורש לדעת מה כתוב בדיאלוג (startupDialog)."
     },
     {
       "package": "net.sf.times",
@@ -191,7 +193,8 @@
         "#355"
       ],
       "why": "לוח עברי לפי תיאור F-Droid: מבקשת התראות מדויקות ומיקום. ב-APK כ-1,900 קבצים. אותה הערה כמו ב-net.sf.times: **RTL לא נבדק**, כי שפת המכשיר ב-CI אנגלית.",
-      "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create"
+      "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create",
+      "knownFailure": "החלון נסגר ו-Activity נהרס, אבל התהליך נשאר חי עד שהרנר מסיים אותו אחרי 120 שניות (WorkManager ו-coroutines פעילים). סיבת ההישארות לא ידועה. זה נראה כשל מחזור חיים של Gesher (המשגר לא יוצא אחרי שהחלון האחרון נסגר), אבל לא הוכח."
     }
   ]
 }
