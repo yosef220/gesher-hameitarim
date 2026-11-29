@@ -331,3 +331,25 @@
 **מה לא נעשה, ולמה:** לא שיניתי את הרנר. הפתרון הנכון הוא אפשרות במניפסט (למשל `keepsRunning`) שבה הרנר מוודא שהחלון נסגר (`window ... removed`) ושה-Activity נהרס, במקום לדרוש סיום תהליך, ואז מנקה את התהליך בעצמו. `CloseAndWait` מכוסה בבדיקות מוגנות (`performance-ownership.test.ps1`), ואין כאן `pwsh` להריץ או לפרסר שינוי. שינוי בלי אימות עלול לשבור את כל עבודת ה-`e2e`. אם מאשרים, אפשר לבצע אותו ולהריץ CI.
 
 **מה לא נבדק:** שהשירות באמת מחזיק את התהליך חי (זה מוסק מהלוג, לא נבדק בהרצה נפרדת עם סגירה והמתנה), ושההתנהגות זהה ל-Android אמיתי. ההשוואה לאנדרואיד היא לפי הקוד של `keepsAlive` והתיעוד שלו.
+
+## 20. iTracing2: מכשיר בלי BLE, לא כשל (29.11.2026)
+
+**מה נמצא** (מ-`system_server.log` של ריצה 46199118813, ומה-APK עצמו):
+- ‏`START ... DevicesActivity`, ואחריו מיד `finishing net.sylvek.itracing2/.devices.DevicesActivity (app-request)`: האפליקציה **מסיימת את ה-Activity הראשי בעצמה**, ורק אחר כך `startService ... BluetoothLEService (foreground)`. ה-Activity נהרס אחרי שנייה בערך, ולכן לא נוצר חלון ראשי, רק Toast.
+- ב-`classes.dex` של האפליקציה יש `hasSystemFeature` ו-`android.hardware.bluetooth_le`, ובמשאבים המחרוזת "sorry bluetooth LE is not supported on your device" (וגרסאות בשפות אחרות).
+- ב-Gesher `PackageManagerService.addBluetoothFeatures` מדווח על `FEATURE_BLUETOOTH_LE` **רק כש-Windows מדווח על רדיו Bluetooth עם LE**. מכונות ה-CI הן מכונות וירטואליות בלי רדיו.
+
+**המסקנה:** על מכונת ה-CI האפליקציה פועלת כמו על מכשיר בלי BLE: Toast "לא נתמך" וסיום. זו התנהגות כנה, עקרון התוצאות הכנות. הרנר הוא ש"נכשל": הוא בוחר ב-Toast כחלון הראשון (`type 2005`), ו-`PrintWindow` נכשל עליו. **אין כאן באג של Gesher, ואי אפשר לבדוק את הממשק של האפליקציה ב-CI בלי רדיו.** ב-`apps-corpus-a.json` נוסף ל-iTracing2 `needs: ["bluetooth"]` ו-`knownFailure` עם הסיבה.
+
+**מה לא אומת:** נוסח ה-Toast עצמו (תצוגה מותאמת, לא מופיע בלוג), ולכן ההשערה שהוא "BLE לא נתמך" היא הסקה מהמחרוזות ומהבדיקה בקוד. לא הרצתי את האפליקציה על Windows עם רדיו Bluetooth. ראוי לבדוק זאת על מחשב אמיתי, כי שם `FEATURE_BLUETOOTH_LE` אמור להיות פעיל והממשק אמור להופיע.
+
+## 21. מצב שכבה א אחרי האבחון
+
+| אפליקציה | מצב | כשל של |
+|---|---|---|
+| 9 אפליקציות | עוברות ברמת L2, בלי קלט | — |
+| Compose Stopwatch | מוצגת תקין, אבל דיאלוג מודאלי בחלון נפרד מעמם והרנר לא קולט אותו | הרנר |
+| Hebrew Calendar | שירות foreground ב-START_STICKY מחזיק את התהליך, כמו באנדרואיד | הרנר |
+| iTracing2 | מסיימת את עצמה כשאין BLE, וב-CI אין רדיו | הסביבה |
+
+**כלומר: אף אחת משלוש הנכשלות אינה באג שנמצא ב-Gesher.** שתיים מהן דורשות שינוי ברנר (`keepsRunning`, וטיפול ב-popup מודאלי), ואחת דורשת מחשב עם Bluetooth.

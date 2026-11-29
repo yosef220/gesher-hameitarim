@@ -38,7 +38,10 @@
       ],
       "why": "ל-iTag ו-iSee דרך Bluetooth LE: מבקשת BLUETOOTH, ‏BLUETOOTH_ADMIN ומיקום (כולל ברקע), ושירות בחזית. בלי ספריות נייטיב. מסלול הסריקה והחיבור שבו קרסו (#326, #327).",
       "diagnoseLog": "FATAL|AndroidRuntime|Caused by:|Exception|Error|stand-in|exited|boot class missing|Unable to create",
-      "knownFailure": "לא נוצר חלון ראשי: רק Toast (מוצג 2 שניות) ושירות BluetoothLEService שעולה. הרנר בחר ב-Toast כחלון הראשון, ו-PrintWindow נכשל עליו. לא ידוע אם האפליקציה מסיימת את עצמה בכוונה (למשל בגלל חוסר Bluetooth) או שכשל."
+      "knownFailure": "ה-Activity הראשי (DevicesActivity) מסיים את עצמו מיד לבקשת האפליקציה (finishing app-request) ומציג Toast, ואז מפעיל שירות BluetoothLEService. ב-APK יש בדיקת hasSystemFeature(android.hardware.bluetooth_le) והמחרוזת \"sorry bluetooth LE is not supported on your device\". Gesher מדווח על FEATURE_BLUETOOTH_LE רק כשל-Windows יש רדיו Bluetooth עם LE (PackageManagerService.addBluetoothFeatures), ובמכונות ה-CI (מכונות וירטואליות) אין. לכן זו התנהגות כנה של מכשיר בלי BLE, ולא כשל. הרנר בוחר ב-Toast כחלון הראשון ו-PrintWindow נכשל עליו. את הממשק של האפליקציה אי אפשר לבדוק ב-CI בלי רדיו Bluetooth.",
+      "needs": [
+        "bluetooth"
+      ]
     },
     {
       "package": "com.dosse.airpods",
