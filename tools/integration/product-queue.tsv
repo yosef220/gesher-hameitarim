@@ -78,6 +78,10 @@ pr-441	origin:refs/heads/topic/pr-441	6d595403fd556b539bb5bf4401968cbad8384f92	4
 # ‏pr-469 הוצא (27.11): בדיקת ה-Windows שלו נכשלת בריצה 45917568285: ‏StartCostWatch מחזיר 0x80040202
 # (CONNECT_E_CANNOTCONNECT) בשני הסבבים, כלומר ההרשמה לאירועי העלות של Network List Manager לא עובדת על
 # מכונות ה-CI. עד שיוסבר, לא מכניסים תכונה שהבדיקה האמיתית שלה נכשלת. ענף הנושא topic/pr-469 נשאר.
+# ‏pr-469 נשאר מחוץ לתור (29.11, החלטת בעל הריפו): הבדיקה האבחונית probes/nlm-cost-events (ריצה 46251642657) הראתה ש-Advise
+# לאירועי העלות של Network List Manager נדחה ב-0x80040202 ב-Windows Server 2022 וב-2025, בכל הצירופים של דירת COM, ממשק
+# (INetworkConnectionCostEvents ו-INetworkCostManagerEvents) ומאזין, בזמן ש-INetworkListManagerEvents מצליח. הבדיקה של #469 לא
+# יכולה לעבור ב-CI, וההרשמה לא נבדקה על Windows 10 או 11 רגיל. ראו docs/he/13-finish-waves-plan.md, סעיף 10.
 # pr-469	origin:refs/heads/topic/pr-469	e9e956c8a8d635f34ba958f07cc42f95f4a7b2cd	469	3	רשת: מצב של רשת מוגבלת (metered) והגבלת נתוני רקע לפי Windows
 # ‏pr-430 ו-pr-413 ממתינים (26.11): שניהם נועצים את compat/bionic/posix_bionic.cc בגרסה שאחרי השינוי שלהם
 # (scandir-source.json ו-memrchr-source.json, עם היפוך של התיקון לבסיס), ו-#256 שינה את אותו קובץ
