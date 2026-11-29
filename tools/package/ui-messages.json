@@ -1151,6 +1151,122 @@
     "cp_network_title": {
       "en": "Network",
       "he": "רשת"
+    },
+    "cp_btn_net_check": {
+      "en": "Network check",
+      "he": "בדיקת רשת"
+    },
+    "cp_net_check_tip": {
+      "en": "Checks whether the network changes or blocks the apps' communication",
+      "he": "בודק אם הרשת משנה או חוסמת את התקשורת של האפליקציות"
+    },
+    "cp_net_title": {
+      "en": "Network check",
+      "he": "בדיקת רשת"
+    },
+    "cp_net_intro": {
+      "en": "The check connects to the addresses below and tests whether your network changes or blocks communication. It changes no setting and sends nothing to Meitar.",
+      "he": "הבדיקה מתחברת לכתובות שלמטה ובודקת אם הרשת שלך משנה או חוסמת את התקשורת. היא לא משנה שום הגדרה ולא שולחת מידע למיתר."
+    },
+    "cp_net_run": {
+      "en": "Run check",
+      "he": "בדיקה"
+    },
+    "cp_net_running": {
+      "en": "Checking the network…",
+      "he": "בודק את הרשת…"
+    },
+    "cp_net_ok": {
+      "en": "No problem found. Every address checked answered normally.",
+      "he": "לא נמצאה בעיה. כל הכתובות שנבדקו ענו כרגיל."
+    },
+    "cp_net_ok_partial": {
+      "en": "No problem found, but not every check ran: {0}.",
+      "he": "לא נמצאה בעיה, אבל לא כל הבדיקות בוצעו: {0}."
+    },
+    "cp_net_unchecked_trust": {
+      "en": "certificate validation",
+      "he": "אימות התעודה"
+    },
+    "cp_net_unchecked_issuer": {
+      "en": "certificate issuer",
+      "he": "זיהוי מנפיק התעודה"
+    },
+    "cp_net_unchecked_http": {
+      "en": "HTTP/2 check",
+      "he": "בדיקת HTTP/2"
+    },
+    "cp_net_offline": {
+      "en": "No address could be reached. Check that the computer is online and try again.",
+      "he": "לא הצלחנו להגיע לאף כתובת. בדקו שהמחשב מחובר לאינטרנט ונסו שוב."
+    },
+    "cp_net_problem_title": {
+      "en": "The network may have a problem",
+      "he": "נראה שיש בעיה ברשת"
+    },
+    "cp_net_untrusted": {
+      "en": "Windows does not trust the certificate the network presents. If the network presents a certificate of its own, it has to be installed in Windows.",
+      "he": "Windows לא סומך על התעודה שהרשת מציגה. אם הרשת מציגה תעודה משלה, צריך להתקין אותה ב-Windows."
+    },
+    "cp_net_blocked": {
+      "en": "The network seems to block some of the addresses.",
+      "he": "נראה שהרשת חוסמת חלק מהכתובות."
+    },
+    "cp_net_inspected": {
+      "en": "The network seems to change encrypted communication. Apps that trust only certificates of their own may fail.",
+      "he": "נראה שהרשת משנה את התקשורת המוצפנת. אפליקציות שסומכות רק על תעודות משלהן עלולות להיכשל."
+    },
+    "cp_net_inspected_by": {
+      "en": "The network ({0}) seems to change encrypted communication. Apps that trust only certificates of their own may fail.",
+      "he": "נראה שהרשת ({0}) משנה את התקשורת המוצפנת. אפליקציות שסומכות רק על תעודות משלהן עלולות להיכשל."
+    },
+    "cp_net_no_http2": {
+      "en": "The network seems not to allow HTTP/2. Apps that require it may fail.",
+      "he": "נראה שהרשת לא מאפשרת HTTP/2. אפליקציות שדורשות אותו עלולות להיכשל."
+    },
+    "cp_net_unreachable": {
+      "en": "Some of the addresses cannot be reached.",
+      "he": "אי אפשר להגיע לחלק מהכתובות."
+    },
+    "cp_net_filter_netfree": {
+      "en": "NetFree",
+      "he": "נטפרי"
+    },
+    "cp_net_filter_etrog": {
+      "en": "Etrog",
+      "he": "אתרוג"
+    },
+    "cp_net_estimate": {
+      "en": "This is an estimate from what was measured, not a certainty.",
+      "he": "זו הערכה לפי מה שנמדד, ולא ודאות."
+    },
+    "cp_net_what_next": {
+      "en": "You can ask your provider to open the addresses that failed. The ready-made request is copied with one click.",
+      "he": "אפשר לבקש מהספק לפתוח את הכתובות שנכשלו. הנוסח המוכן יועתק בלחיצה."
+    },
+    "cp_net_copy": {
+      "en": "Copy the request",
+      "he": "העתקת נוסח הבקשה"
+    },
+    "cp_net_close": {
+      "en": "Close",
+      "he": "סגירה"
+    },
+    "cp_net_copied": {
+      "en": "The request was copied. You can paste it into a message to your provider.",
+      "he": "נוסח הבקשה הועתק. אפשר להדביק אותו בהודעה לספק."
+    },
+    "cp_net_copy_failed": {
+      "en": "Copying failed: {0}",
+      "he": "ההעתקה נכשלה: {0}"
+    },
+    "cp_net_failed": {
+      "en": "The check failed: {0}",
+      "he": "הבדיקה נכשלה: {0}"
+    },
+    "cp_net_request": {
+      "en": "Hello, I use \"Meitar\", software that runs Android apps on Windows. Apps do not work on my network. Please open these addresses:\n{0}\nThank you.",
+      "he": "שלום, אני משתמש/ת בתוכנה \"מיתר\", שמריצה אפליקציות אנדרואיד על Windows. אפליקציות לא עובדות ברשת שלי. אבקש לפתוח את הכתובות הבאות:\n{0}\nתודה."
     }
   }
 }

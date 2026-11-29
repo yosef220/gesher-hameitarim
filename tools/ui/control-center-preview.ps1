@@ -16,6 +16,48 @@ $package = Join-Path $repo 'tools\package'
 $null = New-Item -ItemType Directory -Force -Path $OutDir
 $OutDir = (Resolve-Path $OutDir).Path
 
+# טקסט הדוח של בדיקת הרשת נבנה בפונקציות האמיתיות של המוצר (gesher-control-panel.ps1), שנשלפות מה-AST,
+# מתוצאות דוגמה. הדיאלוגים עצמם נבנים כאן מה-XAML של המוצר, כמו שאר הצילומים.
+$panelTokens = $null; $panelErrors = $null
+$panelAst = [System.Management.Automation.Language.Parser]::ParseInput(
+    [IO.File]::ReadAllText((Join-Path $package 'gesher-control-panel.ps1')), [ref]$panelTokens, [ref]$panelErrors)
+if ($panelErrors.Count) { throw ($panelErrors | Out-String) }
+foreach ($name in 'Get-NetworkDiagnosisTargets', 'Get-NetworkFilterName', 'Get-NetworkHostVerdict',
+        'Get-NetworkDiagnosisSummary', 'Get-NetworkCheckReport') {
+    $definitions = @($panelAst.FindAll({
+        param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $false))
+    if ($definitions.Count -ne 1) { throw "Expected one production function: $name" }
+    . ([scriptblock]::Create($definitions[0].Extent.Text))
+}
+
+# תוצאות דוגמה לבדיקת רשת. 'inspected': כתובות Google עם תעודה של מסנן (שם דוגמה) ו-HTTP/1.1, GitHub תקין.
+function New-SampleNetworkResults([string] $scenario) {
+    $results = @()
+    foreach ($target in @(Get-NetworkDiagnosisTargets)) {
+        $isGoogle = $target.Host -like '*google*'
+        $facts = @{ Host = $target.Host; Connected = $true; Error = $null; IssuerOrg = 'Google Trust Services'; IssuerCn = 'WE2'
+                    ChainTrusted = $true; NameMatches = $true; HttpCode = 200; HttpVersion = '2' }
+        if (-not $isGoogle) { $facts.IssuerOrg = 'Sectigo Limited'; $facts.IssuerCn = 'Sectigo Public Server Authentication CA DV E36' }
+        if ($scenario -eq 'offline') { $facts.Connected = $false; $facts.Error = 'timeout'; $facts.IssuerOrg = $null; $facts.IssuerCn = $null; $facts.ChainTrusted = $null; $facts.NameMatches = $null; $facts.HttpCode = $null; $facts.HttpVersion = $null }
+        if ($scenario -eq 'inspected' -and $isGoogle) { $facts.IssuerOrg = 'NetFree'; $facts.IssuerCn = 'NetFree CA'; $facts.HttpVersion = '1.1' }
+        $results += @{ Host = $target.Host; Facts = $facts; Verdict = (Get-NetworkHostVerdict $facts $target) }
+    }
+    return $results
+}
+
+# תג המידע של דיאלוג האישור, כמו ב-Show-ModernConfirmDialog (בלי סמל אפליקציה): i או !
+function Set-SampleBadge($dialog, [string] $glyph) {
+    $container = $dialog.FindName('IconContainer')
+    $container.Background = Get-PanelBrush $dialog 'Brand'
+    $text = [System.Windows.Controls.TextBlock]::new()
+    $text.Text = $glyph; $text.FontSize = 20; $text.FontWeight = [System.Windows.FontWeights]::Bold
+    $text.Foreground = Get-PanelBrush $dialog 'OnBrand'
+    $text.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+    $text.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    $container.Child = $text
+}
+
 # סמל לדוגמה: ריבוע מעוגל בצבע, עם האות הראשונה. לא הסמלים האמיתיים של האפליקציות.
 function New-SampleIcon([string] $color, [string] $letter) {
     $visual = [System.Windows.Media.DrawingVisual]::new()
@@ -249,6 +291,46 @@ foreach ($theme in 'light', 'dark') {
             $dialog.FindName('BtnCancel').Content = Get-GesherText 'cp_update_cancel'
             Show-Offscreen $dialog 0 0
             Save-Visual $dialog "dialog-$language-$theme-proxy"
+        } finally { $dialog.Close() }
+
+        # בדיקת רשת: האישור שמראה לאן מתחברים, ותוצאות: תקין, ללא חיבור, ובעיה (עם העתקת נוסח הבקשה)
+        $dialog = New-PanelView 'confirm' @{ PanelFlowDirection = $flow }
+        try {
+            $dialog.FindName('DialogTitle').Text = Get-GesherText 'cp_net_title'
+            $dialog.FindName('DialogMessage').Text = Get-GesherText 'cp_net_intro'
+            $dialog.FindName('DialogDetail').Text = (@(Get-NetworkDiagnosisTargets) | ForEach-Object { $_.Host }) -join "`n"; $dialog.FindName('DialogDetail').Visibility = 'Visible'
+            $dialog.FindName('BtnConfirm').Content = Get-GesherText 'cp_net_run'
+            $dialog.FindName('BtnCancel').Content = Get-GesherText 'cp_update_cancel'
+            Set-SampleBadge $dialog 'i'
+            Show-Offscreen $dialog 0 0
+            Save-Visual $dialog "dialog-$language-$theme-netcheck-intro"
+        } finally { $dialog.Close() }
+
+        foreach ($scenario in 'ok', 'offline') {
+            $report = Get-NetworkCheckReport (New-SampleNetworkResults $scenario)
+            $dialog = New-PanelView 'message' @{ PanelFlowDirection = $flow; PanelMessageSymbol = 'i' }
+            try {
+                $dialog.Title = $report.Title
+                $dialog.FindName('DialogMessage').Text = $report.Message
+                $dialog.FindName('BtnOk').Content = Get-GesherText 'cp_dialog_ok'
+                $dialog.Resources['PanelBadgeBackground'] = Get-PanelBrush $dialog 'Brand'
+                $dialog.Resources['PanelBadgeForeground'] = Get-PanelBrush $dialog 'OnBrand'
+                Show-Offscreen $dialog 0 0
+                Save-Visual $dialog "dialog-$language-$theme-netcheck-$scenario"
+            } finally { $dialog.Close() }
+        }
+
+        $report = Get-NetworkCheckReport (New-SampleNetworkResults 'inspected')
+        $dialog = New-PanelView 'confirm' @{ PanelFlowDirection = $flow }
+        try {
+            $dialog.FindName('DialogTitle').Text = $report.Title
+            $dialog.FindName('DialogMessage').Text = $report.Message
+            $dialog.FindName('DialogDetail').Text = $report.Detail; $dialog.FindName('DialogDetail').Visibility = 'Visible'
+            $dialog.FindName('BtnConfirm').Content = Get-GesherText 'cp_net_copy'
+            $dialog.FindName('BtnCancel').Content = Get-GesherText 'cp_net_close'
+            Set-SampleBadge $dialog '!'
+            Show-Offscreen $dialog 0 0
+            Save-Visual $dialog "dialog-$language-$theme-netcheck-problem"
         } finally { $dialog.Close() }
     }
 }

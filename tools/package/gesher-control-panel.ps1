@@ -642,26 +642,63 @@ namespace Gesher {
             return facts;
         }
     }
+
+    // בדיקה מקבילית ברקע של כמה כתובות, כדי שמרכז הבקרה לא יקפא. הממשק מסתכל על Done בטיימר.
+    public sealed class NetworkProbeBatch {
+        private readonly string[] hosts;
+        private readonly int timeoutMs;
+        private readonly NetworkTlsFacts[] tls;
+        private readonly NetworkHttpFacts[] http;
+        private int pending;
+
+        public NetworkProbeBatch(string[] hosts, int timeoutMs) {
+            this.hosts = hosts;
+            this.timeoutMs = timeoutMs;
+            this.tls = new NetworkTlsFacts[hosts.Length];
+            this.http = new NetworkHttpFacts[hosts.Length];
+            this.pending = hosts.Length;
+        }
+
+        public void Start() {
+            for (int i = 0; i < hosts.Length; i++) {
+                int index = i;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state) {
+                    try {
+                        try {
+                            tls[index] = NetworkProbeNative.Tls(hosts[index], timeoutMs);
+                        } catch (Exception ex) {
+                            NetworkTlsFacts failed = new NetworkTlsFacts();
+                            failed.Error = ex.Message;
+                            tls[index] = failed;
+                        }
+                        if (tls[index].Connected) {
+                            try { http[index] = NetworkProbeNative.Http(hosts[index], timeoutMs); } catch (Exception) { }
+                        }
+                    } finally {
+                        System.Threading.Interlocked.Decrement(ref pending);
+                    }
+                });
+            }
+        }
+
+        public bool Done { get { return System.Threading.Thread.VolatileRead(ref pending) <= 0; } }
+        public int Count { get { return hosts.Length; } }
+        public NetworkTlsFacts TlsAt(int index) { return tls[index]; }
+        public NetworkHttpFacts HttpAt(int index) { return http[index]; }
+    }
 }
 '@
 }
 
-# בדיקה חיה של כתובת אחת. אותן עובדות שמצפה להן Get-NetworkHostVerdict. HttpVersion הוא '2' כש-WinHTTP
-# דיווח HTTP/2, '1.1' כשדיווח אחרת, ו-$null כשהבדיקה לא התקבלה (למשל Windows ישן בלי HTTP/2 ב-WinHTTP).
-function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
+# ממיר את התוצאות הגולמיות מ-C# לעובדות ש-Get-NetworkHostVerdict מצפה להן. HttpVersion הוא '2' כש-WinHTTP דיווח
+# HTTP/2, '1.1' כשדיווח אחרת, ו-$null כשהבדיקה לא התקבלה. אמון ושם הם $null כשה-callback של האימות לא רץ.
+function ConvertTo-NetworkFacts([string] $hostName, $tls, $http) {
     $facts = @{ Host = $hostName; Connected = $false; Error = $null; IssuerOrg = $null; IssuerCn = $null
                 ChainTrusted = $null; NameMatches = $null; HttpCode = $null; HttpVersion = $null }
-    try {
-        Initialize-NetworkProbeType
-        $tls = [Gesher.NetworkProbeNative]::Tls($hostName, $timeoutMs)
-    } catch {
-        $facts.Error = $_.Exception.Message
-        return $facts
-    }
+    if ($null -eq $tls) { $facts.Error = 'no result'; return $facts }
     if (-not $tls.Connected) { $facts.Error = if ($tls.Error) { $tls.Error } else { 'failed' }; return $facts }
     $facts.Connected = $true
     if ($tls.Error) { $facts.Error = $tls.Error }
-    # אמון ושם נקבעים רק כש-callback של האימות באמת רץ; אחרת הם נשארים $null, כלומר לא נבדקו.
     if ($tls.Validated) {
         $facts.ChainTrusted = $tls.ChainTrusted
         $facts.NameMatches = $tls.NameMatches
@@ -672,14 +709,96 @@ function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
         if ($tls.Issuer -match '(?:^|,\s*)O=("([^"]*)"|[^,]*)') { $facts.IssuerOrg = ($Matches[1] -replace '^"|"$', '').Trim() }
         if ($tls.Issuer -match '(?:^|,\s*)CN=("([^"]*)"|[^,]*)') { $facts.IssuerCn = ($Matches[1] -replace '^"|"$', '').Trim() }
     }
-    try {
-        $http = [Gesher.NetworkProbeNative]::Http($hostName, $timeoutMs)
-        if ($http.Answered) {
-            if ($http.Status -gt 0) { $facts.HttpCode = $http.Status }
-            $facts.HttpVersion = if ($http.Http2) { '2' } else { '1.1' }
-        }
-    } catch { }
+    if ($http -and $http.Answered) {
+        if ($http.Status -gt 0) { $facts.HttpCode = $http.Status }
+        $facts.HttpVersion = if ($http.Http2) { '2' } else { '1.1' }
+    }
     return $facts
+}
+
+# בדיקה חיה של כתובת אחת, סינכרונית (לבדיקות). הממשק משתמש באצווה.
+function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
+    $tls = $null; $http = $null
+    try {
+        Initialize-NetworkProbeType
+        $tls = [Gesher.NetworkProbeNative]::Tls($hostName, $timeoutMs)
+        if ($tls.Connected) {
+            try { $http = [Gesher.NetworkProbeNative]::Http($hostName, $timeoutMs) } catch { }
+        }
+    } catch {
+        $failed = ConvertTo-NetworkFacts $hostName $null $null
+        $failed.Error = $_.Exception.Message
+        return $failed
+    }
+    return ConvertTo-NetworkFacts $hostName $tls $http
+}
+
+# מתחיל בדיקה מקבילית ברקע של כל הכתובות, ומחזיר את האצווה. Targets: כמו Get-NetworkDiagnosisTargets.
+function Start-NetworkCheck($targets, [int] $timeoutMs = 8000) {
+    Initialize-NetworkProbeType
+    $hosts = [string[]]@($targets | ForEach-Object { $_.Host })
+    $batch = [Gesher.NetworkProbeBatch]::new($hosts, $timeoutMs)
+    $batch.Start()
+    return $batch
+}
+
+# אוסף את תוצאות האצווה (גם אם לא כולן הסתיימו: כתובת בלי תוצאה נחשבת שלא הגיעה) ומסווג כל כתובת.
+function Complete-NetworkCheck($batch, $targets) {
+    $results = New-Object System.Collections.ArrayList
+    $list = @($targets)
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $facts = ConvertTo-NetworkFacts $list[$i].Host ($batch.TlsAt($i)) ($batch.HttpAt($i))
+        [void]$results.Add(@{ Host = $list[$i].Host; Facts = $facts; Verdict = (Get-NetworkHostVerdict $facts $list[$i]) })
+    }
+    return @($results)
+}
+
+# הטקסטים של התוצאה, מהמחרוזות של הממשק (בשפת הממשק). טהור: תלוי רק בתוצאות. מחזיר:
+# Overall (ok, offline, problems), Title, Message, Detail (רשימת הכתובות הבעייתיות או $null), Request (נוסח
+# הבקשה או $null) ו-Hosts. כל ניסוח של בעיה זהיר ("נראה ש..."), כי מדובר בהערכה לפי מה שנמדד.
+function Get-NetworkCheckReport($results) {
+    $list = @($results)
+    $summary = Get-NetworkDiagnosisSummary $list
+    $report = @{ Overall = $summary.Overall; Title = (Get-GesherText 'cp_net_title'); Message = ''
+                 Detail = $null; Request = $null; Hosts = @($summary.ProblemHosts) }
+    if ($summary.Overall -eq 'offline') {
+        $report.Message = Get-GesherText 'cp_net_offline'
+        return $report
+    }
+    if ($summary.Overall -eq 'ok') {
+        $labels = @{ 'trust-unchecked' = 'cp_net_unchecked_trust'; 'issuer-unknown' = 'cp_net_unchecked_issuer'; 'http-version-unchecked' = 'cp_net_unchecked_http' }
+        $unchecked = New-Object System.Collections.ArrayList
+        foreach ($note in 'trust-unchecked', 'issuer-unknown', 'http-version-unchecked') {
+            foreach ($item in $list) {
+                if (@($item.Verdict.Notes) -contains $note) { [void]$unchecked.Add((Get-GesherText $labels[$note])); break }
+            }
+        }
+        $report.Message = if ($unchecked.Count) { Get-GesherText 'cp_net_ok_partial' @(($unchecked -join ', ')) } else { Get-GesherText 'cp_net_ok' }
+        return $report
+    }
+    $found = @{}
+    foreach ($item in $list) { foreach ($code in @($item.Verdict.Findings)) { $found[$code] = $true } }
+    $lines = New-Object System.Collections.ArrayList
+    $bullet = [string][char]0x2022
+    foreach ($code in 'untrusted', 'blocked', 'inspected', 'no-http2', 'unreachable') {
+        if (-not $found.ContainsKey($code)) { continue }
+        $text = switch ($code) {
+            'untrusted' { Get-GesherText 'cp_net_untrusted' }
+            'blocked' { Get-GesherText 'cp_net_blocked' }
+            'inspected' {
+                $name = switch ($summary.Filter) { 'NetFree' { Get-GesherText 'cp_net_filter_netfree' } 'Etrog' { Get-GesherText 'cp_net_filter_etrog' } default { $null } }
+                if ($name) { Get-GesherText 'cp_net_inspected_by' @($name) } else { Get-GesherText 'cp_net_inspected' }
+            }
+            'no-http2' { Get-GesherText 'cp_net_no_http2' }
+            'unreachable' { Get-GesherText 'cp_net_unreachable' }
+        }
+        [void]$lines.Add("$bullet $text")
+    }
+    $report.Title = Get-GesherText 'cp_net_problem_title'
+    $report.Message = ($lines -join "`n") + "`n`n" + (Get-GesherText 'cp_net_estimate') + ' ' + (Get-GesherText 'cp_net_what_next')
+    $report.Detail = $report.Hosts -join "`n"
+    $report.Request = Get-GesherText 'cp_net_request' @(($report.Hosts -join "`n"))
+    return $report
 }
 
 # Helper to query device running state
@@ -2588,6 +2707,66 @@ $script:OnAppProxy = {
         $statusMessage.Text = Get-GesherText 'cp_proxy_saved'
     }
 }
+
+# גשר המיתרים: בדיקת רשת (docs/he/12-filtered-network-diagnosis.md). אישור שמראה לאן מתחברים, בדיקה ברקע
+# שבזמנה מרכז הבקרה לא נחסם, ואז תוצאה: הודעה, או (כשיש בעיה) אישור עם העתקת נוסח לבקשת פטור.
+$script:NetworkCheck = $null
+function Show-NetworkCheckReport($report) {
+    if ($report.Overall -ne 'problems') {
+        Show-ModernMessageDialog -Title $report.Title -Message $report.Message
+        return
+    }
+    $copy = Show-ModernConfirmDialog -Title $report.Title -Message $report.Message -Detail $report.Detail -IsWarning `
+        -ConfirmText (Get-GesherText 'cp_net_copy') -CancelText (Get-GesherText 'cp_net_close')
+    if (-not $copy) { return }
+    try {
+        [System.Windows.Clipboard]::SetText([string]$report.Request)
+        $statusMessage.Text = Get-GesherText 'cp_net_copied'
+    } catch {
+        $statusMessage.Text = Get-GesherText 'cp_net_copy_failed' @($_.Exception.Message)
+    }
+}
+
+function Invoke-NetworkCheck {
+    if ($script:IsBusy -or $script:NetworkCheck) { return }
+    $targets = @(Get-NetworkDiagnosisTargets)
+    $go = Show-ModernConfirmDialog -Title (Get-GesherText 'cp_net_title') -Message (Get-GesherText 'cp_net_intro') `
+        -Detail (($targets | ForEach-Object { $_.Host }) -join "`n") -ConfirmText (Get-GesherText 'cp_net_run') `
+        -CancelText (Get-GesherText 'cp_update_cancel')
+    if (-not $go) { return }
+    Set-Busy $true (Get-GesherText 'cp_net_running')
+    try {
+        $timer = [System.Windows.Threading.DispatcherTimer]::new()
+        $timer.Interval = [TimeSpan]::FromMilliseconds(200)
+        $script:NetworkCheck = @{ Batch = (Start-NetworkCheck $targets); Targets = $targets; Timer = $timer; Started = [DateTime]::UtcNow }
+    } catch {
+        Set-Busy $false
+        Write-PanelLog "network check: $($_.Exception.Message)"
+        Show-ModernMessageDialog -Title (Get-GesherText 'cp_net_title') -Message (Get-GesherText 'cp_net_failed' @($_.Exception.Message)) -IsError $true
+        return
+    }
+    $script:NetworkCheck.Timer.Add_Tick({
+        $check = $script:NetworkCheck
+        if (-not $check) { return }
+        # כל כתובת מוגבלת ל-8 שניות ורצה במקביל; 40 שניות הן רשת ביטחון, ומה שלא הסתיים נחשב שלא הגיע.
+        if (-not $check.Batch.Done -and ([DateTime]::UtcNow - $check.Started).TotalSeconds -lt 40) { return }
+        $check.Timer.Stop()
+        $script:NetworkCheck = $null
+        try {
+            $report = Get-NetworkCheckReport (Complete-NetworkCheck $check.Batch $check.Targets)
+            Set-Busy $false
+            Show-NetworkCheckReport $report
+        } catch {
+            Set-Busy $false
+            Write-PanelLog "network check: $($_.Exception.Message)"
+            Show-ModernMessageDialog -Title (Get-GesherText 'cp_net_title') -Message (Get-GesherText 'cp_net_failed' @($_.Exception.Message)) -IsError $true
+        }
+    })
+    $script:NetworkCheck.Timer.Start()
+}
+
+$btnNetworkCheck = $window.FindName('BtnNetworkCheck')
+$btnNetworkCheck.Add_Click({ Invoke-NetworkCheck })
 
 $btnProxyAll.Add_Click({
     if ($script:IsBusy) { return }

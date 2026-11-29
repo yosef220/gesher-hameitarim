@@ -9,12 +9,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
+. (Join-Path $repo 'tools/package/gesher-ui.ps1')
 $source = [IO.File]::ReadAllText([IO.Path]::GetFullPath($PanelPath))
 $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 foreach ($name in 'Get-NetworkDiagnosisTargets', 'Get-NetworkFilterName', 'Get-NetworkHostVerdict',
-        'Get-NetworkDiagnosisSummary', 'ConvertTo-NetworkHostName', 'Initialize-NetworkProbeType', 'Invoke-NetworkProbe') {
+        'Get-NetworkDiagnosisSummary', 'ConvertTo-NetworkHostName', 'Initialize-NetworkProbeType', 'ConvertTo-NetworkFacts',
+        'Invoke-NetworkProbe', 'Start-NetworkCheck', 'Complete-NetworkCheck', 'Get-NetworkCheckReport') {
     $definitions = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -149,6 +152,76 @@ $refused = Invoke-NetworkProbe '127.0.0.1' 4000
 Assert-Net (-not $refused.Connected -and $refused.Error) "probe of a closed local port fails with an error: $($refused.Error)"
 $verdict = Get-NetworkHostVerdict $unresolved $google
 Assert-Net ($verdict.Code -eq 'unreachable') 'an unresolved name is classified as unreachable'
+
+# אצווה ברקע על כתובות שנכשלות מקומית (שם שלא נפתר, ופורט סגור): נגמרת, ומסווגת כלא-מגיעה, בלי אינטרנט.
+$offlineTargets = @(
+    @{ Host = 'no-such-host.invalid'; ExpectedIssuer = $null; ExpectsHttp2 = $false },
+    @{ Host = '127.0.0.1'; ExpectedIssuer = $null; ExpectsHttp2 = $false })
+$batch = Start-NetworkCheck $offlineTargets 3000
+$deadline = [DateTime]::UtcNow.AddSeconds(30)
+while (-not $batch.Done -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+Assert-Net $batch.Done 'the background batch finishes'
+Assert-Net ($batch.Count -eq 2) 'the batch knows how many hosts it runs'
+$batchResults = @(Complete-NetworkCheck $batch $offlineTargets)
+Assert-Net ($batchResults.Count -eq 2) 'one result per host'
+foreach ($result in $batchResults) {
+    Assert-Net ($result.Verdict.Code -eq 'unreachable') "batch: $($result.Host) is unreachable, got $($result.Verdict.Code)"
+    Assert-Net ($result.Facts.Error) "batch: $($result.Host) keeps its error"
+}
+# אצווה שלא הסתיימה: כתובת בלי תוצאה נחשבת שלא הגיעה, בלי חריגה.
+$unfinished = [Gesher.NetworkProbeBatch]::new([string[]]@('a.example.invalid'), 3000)
+$early = @(Complete-NetworkCheck $unfinished @(@{ Host = 'a.example.invalid'; ExpectedIssuer = $null; ExpectsHttp2 = $false }))
+Assert-Net ($early.Count -eq 1 -and $early[0].Verdict.Code -eq 'unreachable') 'a host with no result yet is unreachable, not an error'
+
+# טקסטי התוצאה, בעברית ובאנגלית. טהור: תלוי רק בתוצאות.
+function New-Item2([string] $hostName, [string] $code, [string[]] $findings = @(), [string] $filter = $null, [string[]] $notes = @()) {
+    return @{ Host = $hostName; Verdict = @{ Code = $code; Findings = $findings; Filter = $filter; Notes = $notes } }
+}
+$bullet = [string][char]0x2022
+foreach ($language in 'he', 'en') {
+    $script:GesherUiLanguage = $language
+    $okReport = Get-NetworkCheckReport @((New-Item2 'a.com' 'ok'), (New-Item2 'b.com' 'ok'))
+    Assert-Net ($okReport.Overall -eq 'ok' -and $okReport.Message -eq (Get-GesherText 'cp_net_ok')) "[$language] all ok: message"
+    Assert-Net ($null -eq $okReport.Request -and $null -eq $okReport.Detail -and $okReport.Hosts.Count -eq 0) "[$language] all ok: nothing to copy"
+
+    $partial = Get-NetworkCheckReport @((New-Item2 'a.com' 'ok' @() $null @('http-version-unchecked')), (New-Item2 'b.com' 'ok' @() $null @('trust-unchecked', 'issuer-unknown')))
+    $expectedPartial = Get-GesherText 'cp_net_ok_partial' @(((Get-GesherText 'cp_net_unchecked_trust'), (Get-GesherText 'cp_net_unchecked_issuer'), (Get-GesherText 'cp_net_unchecked_http')) -join ', ')
+    Assert-Net ($partial.Message -eq $expectedPartial) "[$language] ok with unchecked parts lists each once, in a fixed order"
+
+    $offlineReport = Get-NetworkCheckReport @((New-Item2 'a.com' 'unreachable' @('unreachable')), (New-Item2 'b.com' 'unreachable' @('unreachable')))
+    Assert-Net ($offlineReport.Overall -eq 'offline' -and $offlineReport.Message -eq (Get-GesherText 'cp_net_offline')) "[$language] offline"
+    Assert-Net ($null -eq $offlineReport.Request) "[$language] offline: no request to copy"
+
+    $problems = Get-NetworkCheckReport @(
+        (New-Item2 'ok.com' 'ok'),
+        (New-Item2 'p.com' 'inspected' @('inspected', 'no-http2') 'NetFree'),
+        (New-Item2 'q.com' 'blocked' @('blocked')),
+        (New-Item2 'r.com' 'unreachable' @('unreachable')))
+    Assert-Net ($problems.Overall -eq 'problems' -and $problems.Title -eq (Get-GesherText 'cp_net_problem_title')) "[$language] problems: title"
+    $netfree = Get-GesherText 'cp_net_filter_netfree'
+    foreach ($line in @((Get-GesherText 'cp_net_blocked'), (Get-GesherText 'cp_net_inspected_by' @($netfree)), (Get-GesherText 'cp_net_no_http2'), (Get-GesherText 'cp_net_unreachable'))) {
+        Assert-Net ($problems.Message.Contains("$bullet $line")) "[$language] problems: line '$line'"
+    }
+    Assert-Net (-not $problems.Message.Contains((Get-GesherText 'cp_net_untrusted'))) "[$language] problems: no line for a finding that is absent"
+    Assert-Net ($problems.Message.EndsWith((Get-GesherText 'cp_net_estimate') + ' ' + (Get-GesherText 'cp_net_what_next'))) "[$language] problems: says it is an estimate and what to do next"
+    $order = @($bullet + ' ' + (Get-GesherText 'cp_net_blocked'), $bullet + ' ' + (Get-GesherText 'cp_net_inspected_by' @($netfree)),
+        $bullet + ' ' + (Get-GesherText 'cp_net_no_http2'), $bullet + ' ' + (Get-GesherText 'cp_net_unreachable')) | ForEach-Object { $problems.Message.IndexOf($_) }
+    Assert-Net ((@($order) -join ',') -eq ((@($order) | Sort-Object) -join ',')) "[$language] problems: lines follow the severity order"
+    Assert-Net ($problems.Detail -eq "p.com`nq.com`nr.com") "[$language] problems: details list only the hosts with a finding"
+    Assert-Net ($problems.Request -eq (Get-GesherText 'cp_net_request' @("p.com`nq.com`nr.com"))) "[$language] problems: request lists the same hosts"
+    Assert-Net (-not $problems.Request.Contains('ok.com')) "[$language] problems: request leaves out hosts that work"
+    foreach ($text in $problems.Message, $problems.Detail, $problems.Request) {
+        Assert-Net (-not ($text -match '\{\d+\}')) "[$language] problems: no unfilled placeholder"
+    }
+
+    $unnamed = Get-NetworkCheckReport @((New-Item2 'p.com' 'inspected' @('inspected')))
+    Assert-Net ($unnamed.Message.Contains((Get-GesherText 'cp_net_inspected')) -and -not $unnamed.Message.Contains($netfree)) "[$language] inspection without a known provider names none"
+    $etrog = Get-NetworkCheckReport @((New-Item2 'p.com' 'inspected' @('inspected') 'Etrog'))
+    Assert-Net ($etrog.Message.Contains((Get-GesherText 'cp_net_filter_etrog'))) "[$language] a known provider is named"
+    $untrusted = Get-NetworkCheckReport @((New-Item2 'p.com' 'untrusted' @('untrusted')))
+    Assert-Net ($untrusted.Message.Contains("$bullet " + (Get-GesherText 'cp_net_untrusted'))) "[$language] untrusted line"
+}
+$script:GesherUiLanguage = 'en'
 
 if ($Live) {
     Write-Host 'LIVE: מדידה מול רשת אמיתית, להדפסה בלבד'
