@@ -348,6 +348,26 @@ Wait-Ui 1200
 Assert-Net ((Read-Calls) -eq 'confirm,busy:True,start,busy:False,message' -and $script:Shown.Message -eq (Get-GesherText 'cp_net_offline')) 'flow: offline is one message'
 $script:GesherUiLanguage = 'en'
 
+# החיווט: הכפתור קיים ב-XAML של הלוח בשם שהסקריפט מחפש (פעם אחת), הטקסטים שלו קיימים בקטלוג, והסקריפט מחבר
+# אותו ל-Invoke-NetworkCheck. זה בודק את החוזה בין ה-XAML לסקריפט, לא לחיצה אמיתית.
+$dashboardPath = Join-Path $repo 'tools/package/gesher-panel-dashboard.xaml'
+[xml] $dashboard = [IO.File]::ReadAllText($dashboardPath)
+$xamlNamespaces = New-Object System.Xml.XmlNamespaceManager($dashboard.NameTable)
+$xamlNamespaces.AddNamespace('p', 'http://schemas.microsoft.com/winfx/2006/xaml/presentation')
+$networkButtons = @($dashboard.SelectNodes("//p:Button[@Name='BtnNetworkCheck']", $xamlNamespaces))
+Assert-Net ($networkButtons.Count -eq 1) 'wiring: the dashboard has exactly one network check button'
+Assert-Net ($networkButtons[0].GetAttribute('Content') -eq '{DynamicResource Text_cp_btn_net_check}') 'wiring: the button label is the catalog text'
+Assert-Net ($networkButtons[0].GetAttribute('ToolTip') -eq '{DynamicResource Text_cp_net_check_tip}') 'wiring: the button tooltip is the catalog text'
+foreach ($key in 'cp_btn_net_check', 'cp_net_check_tip') {
+    foreach ($language in 'he', 'en') {
+        $script:GesherUiLanguage = $language
+        Assert-Net ((Get-GesherText $key) -ne $key -and (Get-GesherText $key).Length -gt 0) "wiring: $key exists in $language"
+    }
+}
+$script:GesherUiLanguage = 'en'
+Assert-Net ($source -match '\$btnNetworkCheck\s*=\s*\$window\.FindName\(''BtnNetworkCheck''\)') 'wiring: the panel looks the button up by its name'
+Assert-Net ($source -match '\$btnNetworkCheck\.Add_Click\(\{\s*Invoke-NetworkCheck\s*\}\)') 'wiring: clicking the button runs Invoke-NetworkCheck'
+
 if ($Live) {
     Write-Host 'LIVE: מדידה מול רשת אמיתית, להדפסה בלבד'
     $results = @()
