@@ -398,6 +398,149 @@ function Read-ProxyEditor($combo, $address) {
     }
 }
 
+# ---- אבחון רשת מסוננת (docs/he/12-filtered-network-diagnosis.md) ----
+# קורא בלבד: מתחבר לכתובות, ולא משנה הגדרות, לא מתקין תעודות ולא עוקף סינון. הפונקציות כאן לא
+# מחזירות טקסט למשתמש אלא קודים ונתונים; הטקסט בעברית ובאנגלית יגיע מהמחרוזות של הממשק.
+# הסיווג (Get-NetworkHostVerdict) טהור: עובדות נכנסות, פסק דין יוצא, בלי רשת.
+
+# הכתובות שנבדקות כברירת מחדל. ExpectedIssuer: ביטוי רגולרי למנפיק הצפוי של התעודה, או $null כשאין
+# מנפיק קבוע שאפשר להסתמך עליו. ExpectsHttp2: האם השרת ידוע כתומך ב-HTTP/2.
+function Get-NetworkDiagnosisTargets {
+    $google = 'Google Trust Services'
+    return @(
+        @{ Host = 'www.google.com'; ExpectedIssuer = $google; ExpectsHttp2 = $true },
+        @{ Host = 'play.googleapis.com'; ExpectedIssuer = $google; ExpectsHttp2 = $true },
+        @{ Host = 'firebaseinstallations.googleapis.com'; ExpectedIssuer = $google; ExpectsHttp2 = $true },
+        @{ Host = 'fcm.googleapis.com'; ExpectedIssuer = $google; ExpectsHttp2 = $true },
+        @{ Host = 'github.com'; ExpectedIssuer = $null; ExpectsHttp2 = $true },
+        @{ Host = 'api.github.com'; ExpectedIssuer = $null; ExpectsHttp2 = $true }
+    )
+}
+
+# שם הספק לפי הטקסט של המנפיק, או $null. זה זיהוי לפי מחרוזת ולא הוכחה.
+function Get-NetworkFilterName([string] $issuerText) {
+    if ([string]::IsNullOrWhiteSpace($issuerText)) { return $null }
+    # 0x05E0 0x05D8 0x05E4 0x05E8 0x05D9 הוא "נטפרי", ו-0x05D0 0x05EA 0x05E8 0x05D5 0x05D2 הוא "אתרוג".
+    $netfreeHe = [string]([char]0x05E0) + [char]0x05D8 + [char]0x05E4 + [char]0x05E8 + [char]0x05D9
+    $etrogHe = [string]([char]0x05D0) + [char]0x05EA + [char]0x05E8 + [char]0x05D5 + [char]0x05D2
+    if ($issuerText -match '(?i)net[\s_-]?free' -or $issuerText.Contains($netfreeHe)) { return 'NetFree' }
+    if ($issuerText -match '(?i)etrog' -or $issuerText.Contains($etrogHe)) { return 'Etrog' }
+    return $null
+}
+
+# פסק דין לכתובת אחת. Facts: Connected, ChainTrusted, NameMatches, IssuerOrg, IssuerCn, HttpCode (או $null),
+# HttpVersion ('1.0', '1.1', '2', '3', או $null כשלא נבדק). Target: Host, ExpectedIssuer, ExpectsHttp2.
+# מחזיר Code (הראשי, לפי סדר החומרה), Findings (כל הממצאים), Filter (שם ספק או $null) ו-Notes (מה לא נבדק).
+function Get-NetworkHostVerdict($facts, $target) {
+    $findings = New-Object System.Collections.ArrayList
+    $notes = New-Object System.Collections.ArrayList
+    $issuerText = ('{0} {1}' -f $facts.IssuerOrg, $facts.IssuerCn).Trim()
+    $filter = Get-NetworkFilterName $issuerText
+    if (-not $facts.Connected) {
+        [void]$findings.Add('unreachable')
+        return @{ Code = 'unreachable'; Findings = @($findings); Filter = $filter; Notes = @($notes) }
+    }
+    if (-not $facts.ChainTrusted -or -not $facts.NameMatches) { [void]$findings.Add('untrusted') }
+    if ($null -ne $facts.HttpCode -and [int]$facts.HttpCode -eq 418) { [void]$findings.Add('blocked') }
+    # ספק סינון מוכר בשם המנפיק הוא סימן ליירוט גם בכתובת בלי מנפיק צפוי קבוע (כמו GitHub).
+    if ($filter) {
+        [void]$findings.Add('inspected')
+    } elseif ($target.ExpectedIssuer) {
+        if ([string]::IsNullOrWhiteSpace($issuerText)) {
+            [void]$notes.Add('issuer-unknown')
+        } elseif ($issuerText -notmatch [regex]::Escape([string]$target.ExpectedIssuer)) {
+            [void]$findings.Add('inspected')
+        }
+    }
+    if ($target.ExpectsHttp2) {
+        if ($null -eq $facts.HttpVersion) {
+            [void]$notes.Add('http-version-unchecked')
+        } elseif ($facts.HttpVersion -ne '2' -and $facts.HttpVersion -ne '3') {
+            [void]$findings.Add('no-http2')
+        }
+    }
+    # סדר החומרה: מה שמונע מהאפליקציה לעבוד ראשון.
+    foreach ($code in 'untrusted', 'blocked', 'inspected', 'no-http2') {
+        if ($findings -contains $code) {
+            return @{ Code = $code; Findings = @($findings); Filter = $filter; Notes = @($notes) }
+        }
+    }
+    return @{ Code = 'ok'; Findings = @($findings); Filter = $filter; Notes = @($notes) }
+}
+
+# סיכום: Overall ('offline' כשאף כתובת לא הגיעה, 'problems' כשיש ממצא, אחרת 'ok'), הכתובות הבעייתיות
+# (כל מה שאינו ok), ושם הספק אם זוהה. Results: מערך של @{ Host; Verdict }.
+function Get-NetworkDiagnosisSummary($results) {
+    $list = @($results)
+    $problem = @($list | Where-Object { $_.Verdict.Code -ne 'ok' })
+    $reached = @($list | Where-Object { $_.Verdict.Code -ne 'unreachable' })
+    $overall = 'ok'
+    if ($list.Count -gt 0 -and $reached.Count -eq 0) { $overall = 'offline' }
+    elseif ($problem.Count -gt 0) { $overall = 'problems' }
+    $filter = $null
+    foreach ($item in $list) { if ($item.Verdict.Filter) { $filter = $item.Verdict.Filter; break } }
+    return @{ Overall = $overall; ProblemHosts = @($problem | ForEach-Object { $_.Host }); Filter = $filter }
+}
+
+# כתובת תקינה לבדיקה: שם מארח בלבד, בלי סכמה, נתיב או פורט. מחזיר את השם בהקטנה, או $null.
+function ConvertTo-NetworkHostName([string] $text) {
+    if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+    $value = $text.Trim()
+    if ($value -match '^(?i)https?://') { $value = $value -replace '^(?i)https?://', '' }
+    $value = ($value -split '[/?#]')[0]
+    if ($value.Length -gt 253 -or $value -notmatch '^(?i)(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$') { return $null }
+    return $value.ToLowerInvariant()
+}
+
+# בדיקה חיה של כתובת אחת: TLS ב-443 והתעודה, ואז קוד וגרסת HTTP דרך curl.exe (Windows PowerShell 5.1 לא חושף
+# ALPN). בלי curl.exe, HttpCode ו-HttpVersion נשארים $null, ופסק הדין מציין שלא נבדקו.
+function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
+    $facts = @{ Host = $hostName; Connected = $false; Error = $null; IssuerOrg = $null; IssuerCn = $null
+                ChainTrusted = $false; NameMatches = $false; HttpCode = $null; HttpVersion = $null }
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $connect = $client.BeginConnect($hostName, 443, $null, $null)
+        if (-not $connect.AsyncWaitHandle.WaitOne($timeoutMs)) { $facts.Error = 'timeout'; return $facts }
+        $client.EndConnect($connect)
+        $seen = @{ Cert = $null; Errors = [System.Net.Security.SslPolicyErrors]::None }
+        $callback = [System.Net.Security.RemoteCertificateValidationCallback]({
+            param($sender, $certificate, $chain, $errors)
+            $seen.Cert = $certificate
+            $seen.Errors = $errors
+            return $true
+        }.GetNewClosure())
+        $ssl = New-Object System.Net.Security.SslStream($client.GetStream(), $false, $callback)
+        try {
+            $ssl.ReadTimeout = $timeoutMs
+            $ssl.WriteTimeout = $timeoutMs
+            $ssl.AuthenticateAsClient($hostName)
+        } finally { $ssl.Dispose() }
+        $facts.Connected = $true
+        if ($seen.Cert) {
+            $certificate = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($seen.Cert)
+            $issuer = $certificate.IssuerName.Name
+            if ($issuer -match '(?:^|,\s*)O=("([^"]*)"|[^,]*)') { $facts.IssuerOrg = ($Matches[1] -replace '^"|"$', '').Trim() }
+            if ($issuer -match '(?:^|,\s*)CN=("([^"]*)"|[^,]*)') { $facts.IssuerCn = ($Matches[1] -replace '^"|"$', '').Trim() }
+        }
+        $facts.ChainTrusted = -not ($seen.Errors -band [System.Net.Security.SslPolicyErrors]::RemoteCertificateChainErrors)
+        $facts.NameMatches = -not ($seen.Errors -band [System.Net.Security.SslPolicyErrors]::RemoteCertificateNameMismatch)
+    } catch {
+        $facts.Error = $_.Exception.Message
+        return $facts
+    } finally { $client.Close() }
+    $curl = Join-Path ([Environment]::GetFolderPath('System')) 'curl.exe'
+    if (Test-Path -LiteralPath $curl) {
+        try {
+            $out = & $curl --silent --head --max-time ([Math]::Ceiling($timeoutMs / 1000)) --output NUL --write-out '%{http_code} %{http_version}' "https://$hostName/" 2>$null
+            if ("$out".Trim() -match '^(\d{3}) (\S+)$') {
+                if ([int]$Matches[1] -gt 0) { $facts.HttpCode = [int]$Matches[1] }
+                if ($Matches[2] -ne '0') { $facts.HttpVersion = $Matches[2] }
+            }
+        } catch { }
+    }
+    return $facts
+}
+
 # Helper to query device running state
 function Get-DeviceStatus {
     # The ready file can outlive a crashed device, so the recorded system_server PID must be alive.

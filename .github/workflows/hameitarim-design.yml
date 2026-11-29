@@ -236,6 +236,11 @@ jobs:
         timeout-minutes: 3
         shell: powershell
         run: tests/windows/shell/Issue32And33Contracts.ps1
+      - name: אבחון רשת מסוננת, הסיווג והבדיקות המקומיות, והדפסת מדידה חיה (Windows PowerShell 5.1)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: powershell
+        run: tests/windows/shell/NetworkDiagnosisChecks.ps1 -Live
       - name: צילומי מרכז הבקרה והדיאלוגים
         if: ${{ !cancelled() }}
         shell: powershell
