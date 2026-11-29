@@ -779,7 +779,6 @@ function Get-NetworkCheckReport($results) {
     $found = @{}
     foreach ($item in $list) { foreach ($code in @($item.Verdict.Findings)) { $found[$code] = $true } }
     $lines = New-Object System.Collections.ArrayList
-    $bullet = [string][char]0x2022
     foreach ($code in 'untrusted', 'blocked', 'inspected', 'no-http2', 'unreachable') {
         if (-not $found.ContainsKey($code)) { continue }
         $text = switch ($code) {
@@ -792,10 +791,11 @@ function Get-NetworkCheckReport($results) {
             'no-http2' { Get-GesherText 'cp_net_no_http2' }
             'unreachable' { Get-GesherText 'cp_net_unreachable' }
         }
-        [void]$lines.Add("$bullet $text")
+        [void]$lines.Add($text)
     }
     $report.Title = Get-GesherText 'cp_net_problem_title'
-    $report.Message = ($lines -join "`n") + "`n`n" + (Get-GesherText 'cp_net_estimate') + ' ' + (Get-GesherText 'cp_net_what_next')
+    # כל ממצא בפסקה משלו: בפסקאות אין בעיה של שורה שנייה בלי הזחה, כמו בתבליטים.
+    $report.Message = ($lines -join "`n`n") + "`n`n" + (Get-GesherText 'cp_net_estimate') + ' ' + (Get-GesherText 'cp_net_what_next')
     $report.Detail = $report.Hosts -join "`n"
     $report.Request = Get-GesherText 'cp_net_request' @(($report.Hosts -join "`n"))
     return $report

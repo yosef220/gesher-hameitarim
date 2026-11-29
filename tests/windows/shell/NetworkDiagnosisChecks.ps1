@@ -166,7 +166,7 @@ $batchResults = @(Complete-NetworkCheck $batch $offlineTargets)
 Assert-Net ($batchResults.Count -eq 2) 'one result per host'
 foreach ($result in $batchResults) {
     Assert-Net ($result.Verdict.Code -eq 'unreachable') "batch: $($result.Host) is unreachable, got $($result.Verdict.Code)"
-    Assert-Net ($result.Facts.Error) "batch: $($result.Host) keeps its error"
+    Assert-Net (-not [string]::IsNullOrEmpty($result.Facts.Error)) "batch: $($result.Host) keeps its error"
 }
 # אצווה שלא הסתיימה: כתובת בלי תוצאה נחשבת שלא הגיעה, בלי חריגה.
 $unfinished = [Gesher.NetworkProbeBatch]::new([string[]]@('a.example.invalid'), 3000)
@@ -177,7 +177,6 @@ Assert-Net ($early.Count -eq 1 -and $early[0].Verdict.Code -eq 'unreachable') 'a
 function New-Item2([string] $hostName, [string] $code, [string[]] $findings = @(), [string] $filter = $null, [string[]] $notes = @()) {
     return @{ Host = $hostName; Verdict = @{ Code = $code; Findings = $findings; Filter = $filter; Notes = $notes } }
 }
-$bullet = [string][char]0x2022
 foreach ($language in 'he', 'en') {
     $script:GesherUiLanguage = $language
     $okReport = Get-NetworkCheckReport @((New-Item2 'a.com' 'ok'), (New-Item2 'b.com' 'ok'))
@@ -200,12 +199,12 @@ foreach ($language in 'he', 'en') {
     Assert-Net ($problems.Overall -eq 'problems' -and $problems.Title -eq (Get-GesherText 'cp_net_problem_title')) "[$language] problems: title"
     $netfree = Get-GesherText 'cp_net_filter_netfree'
     foreach ($line in @((Get-GesherText 'cp_net_blocked'), (Get-GesherText 'cp_net_inspected_by' @($netfree)), (Get-GesherText 'cp_net_no_http2'), (Get-GesherText 'cp_net_unreachable'))) {
-        Assert-Net ($problems.Message.Contains("$bullet $line")) "[$language] problems: line '$line'"
+        Assert-Net ($problems.Message.Contains($line)) "[$language] problems: line '$line'"
     }
     Assert-Net (-not $problems.Message.Contains((Get-GesherText 'cp_net_untrusted'))) "[$language] problems: no line for a finding that is absent"
     Assert-Net ($problems.Message.EndsWith((Get-GesherText 'cp_net_estimate') + ' ' + (Get-GesherText 'cp_net_what_next'))) "[$language] problems: says it is an estimate and what to do next"
-    $order = @($bullet + ' ' + (Get-GesherText 'cp_net_blocked'), $bullet + ' ' + (Get-GesherText 'cp_net_inspected_by' @($netfree)),
-        $bullet + ' ' + (Get-GesherText 'cp_net_no_http2'), $bullet + ' ' + (Get-GesherText 'cp_net_unreachable')) | ForEach-Object { $problems.Message.IndexOf($_) }
+    $order = @((Get-GesherText 'cp_net_blocked'), (Get-GesherText 'cp_net_inspected_by' @($netfree)),
+        (Get-GesherText 'cp_net_no_http2'), (Get-GesherText 'cp_net_unreachable')) | ForEach-Object { $problems.Message.IndexOf($_) }
     Assert-Net ((@($order) -join ',') -eq ((@($order) | Sort-Object) -join ',')) "[$language] problems: lines follow the severity order"
     Assert-Net ($problems.Detail -eq "p.com`nq.com`nr.com") "[$language] problems: details list only the hosts with a finding"
     Assert-Net ($problems.Request -eq (Get-GesherText 'cp_net_request' @("p.com`nq.com`nr.com"))) "[$language] problems: request lists the same hosts"
@@ -219,7 +218,9 @@ foreach ($language in 'he', 'en') {
     $etrog = Get-NetworkCheckReport @((New-Item2 'p.com' 'inspected' @('inspected') 'Etrog'))
     Assert-Net ($etrog.Message.Contains((Get-GesherText 'cp_net_filter_etrog'))) "[$language] a known provider is named"
     $untrusted = Get-NetworkCheckReport @((New-Item2 'p.com' 'untrusted' @('untrusted')))
-    Assert-Net ($untrusted.Message.Contains("$bullet " + (Get-GesherText 'cp_net_untrusted'))) "[$language] untrusted line"
+    Assert-Net ($untrusted.Message.StartsWith((Get-GesherText 'cp_net_untrusted'))) "[$language] untrusted line comes first"
+    Assert-Net (-not $problems.Message.Contains('{0}') -and -not $problems.Message.Contains([string][char]0x2022)) "[$language] findings are paragraphs, with no bullets or placeholders"
+    Assert-Net ($problems.Message.Contains("`n`n")) "[$language] findings are separated by a blank line"
 }
 $script:GesherUiLanguage = 'en'
 

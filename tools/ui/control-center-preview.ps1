@@ -295,6 +295,7 @@ foreach ($theme in 'light', 'dark') {
 
         # בדיקת רשת: האישור שמראה לאן מתחברים, ותוצאות: תקין, ללא חיבור, ובעיה (עם העתקת נוסח הבקשה)
         $dialog = New-PanelView 'confirm' @{ PanelFlowDirection = $flow }
+        $dialog.Resources['PanelConfirmStyle'] = $dialog.Resources['PrimaryButton']
         try {
             $dialog.FindName('DialogTitle').Text = Get-GesherText 'cp_net_title'
             $dialog.FindName('DialogMessage').Text = Get-GesherText 'cp_net_intro'
@@ -322,6 +323,7 @@ foreach ($theme in 'light', 'dark') {
 
         $report = Get-NetworkCheckReport (New-SampleNetworkResults 'inspected')
         $dialog = New-PanelView 'confirm' @{ PanelFlowDirection = $flow }
+        $dialog.Resources['PanelConfirmStyle'] = $dialog.Resources['PrimaryButton']
         try {
             $dialog.FindName('DialogTitle').Text = $report.Title
             $dialog.FindName('DialogMessage').Text = $report.Message
