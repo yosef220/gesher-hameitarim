@@ -512,6 +512,11 @@ namespace Gesher {
         public string Issuer;
         public bool ChainTrusted;
         public bool NameMatches;
+        // לאבחון בלבד: הערך הגולמי של SslPolicyErrors, האם הגיעה תעודה, נושאה, והפרוטוקול שנבחר.
+        public int PolicyErrors;
+        public bool HadCertificate;
+        public string Subject;
+        public string Protocol;
     }
 
     public sealed class NetworkHttpFacts {
@@ -538,10 +543,17 @@ namespace Gesher {
                     ssl.ReadTimeout = timeoutMs;
                     ssl.WriteTimeout = timeoutMs;
                     ssl.AuthenticateAsClient(host);
+                    facts.Protocol = ssl.SslProtocol.ToString();
                     if (certificate == null) certificate = ssl.RemoteCertificate;
                 }
                 facts.Connected = true;
-                if (certificate != null) facts.Issuer = new X509Certificate2(certificate).Issuer;
+                facts.PolicyErrors = (int)errors;
+                facts.HadCertificate = certificate != null;
+                if (certificate != null) {
+                    X509Certificate2 parsed = new X509Certificate2(certificate);
+                    facts.Issuer = parsed.Issuer;
+                    facts.Subject = parsed.Subject;
+                }
                 facts.ChainTrusted = certificate != null && (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0
                     && (errors & SslPolicyErrors.RemoteCertificateNotAvailable) == 0;
                 facts.NameMatches = (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0;
@@ -637,6 +649,8 @@ function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
     $facts.Connected = $true
     $facts.ChainTrusted = $tls.ChainTrusted
     $facts.NameMatches = $tls.NameMatches
+    $facts.Debug = @{ PolicyErrors = $tls.PolicyErrors; HadCertificate = $tls.HadCertificate; Subject = $tls.Subject
+                      Issuer = $tls.Issuer; Protocol = $tls.Protocol }
     if ($tls.Issuer) {
         if ($tls.Issuer -match '(?:^|,\s*)O=("([^"]*)"|[^,]*)') { $facts.IssuerOrg = ($Matches[1] -replace '^"|"$', '').Trim() }
         if ($tls.Issuer -match '(?:^|,\s*)CN=("([^"]*)"|[^,]*)') { $facts.IssuerCn = ($Matches[1] -replace '^"|"$', '').Trim() }

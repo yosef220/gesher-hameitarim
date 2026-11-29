@@ -153,6 +153,10 @@ if ($Live) {
         Write-Host ("LIVE {0}: connected={1} error='{2}' issuer='{3} / {4}' trusted={5} name={6} http={7} version={8} => {9} [{10}] notes={11}" -f
             $target.Host, $facts.Connected, $facts.Error, $facts.IssuerOrg, $facts.IssuerCn, $facts.ChainTrusted, $facts.NameMatches,
             $facts.HttpCode, $facts.HttpVersion, $verdict.Code, ($verdict.Findings -join ','), ($verdict.Notes -join ','))
+        if ($facts.Debug) {
+            Write-Host ("LIVE   raw: policyErrors={0} hadCertificate={1} protocol={2} subject='{3}' issuer='{4}'" -f
+                $facts.Debug.PolicyErrors, $facts.Debug.HadCertificate, $facts.Debug.Protocol, $facts.Debug.Subject, $facts.Debug.Issuer)
+        }
         $results += @{ Host = $target.Host; Verdict = $verdict }
     }
     $summary = Get-NetworkDiagnosisSummary $results
