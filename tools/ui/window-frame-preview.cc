@@ -37,6 +37,11 @@ constexpr wchar_t kDarkProp[] = L"PreviewAppDark";
 std::wstring g_directory;
 int g_captured = 0;
 int g_failures = 0;
+// ניגודיות גבוהה מדומה: Windows שולח WM_SETTINGCHANGE אחרי שהכלי כותב לרישום, וה-handler (כמו במוצר)
+// קורא מחדש את המראה האמיתי. במצב המדומה המראה הכפוי נשמר.
+#ifndef PREVIEW_BEFORE
+bool g_forced_contrast = false;
+#endif
 
 // מצב הכהה/בהיר של מסך הדמה: לפי החלון (לא לפי הרישום), כדי שהחלפה חיה לא תשנה אותו.
 LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -55,6 +60,7 @@ LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
       // אותו טיפול כמו ב-Window::HandleMessage של המוצר.
       if (view::IsThemeSettingChange(wparam, lparam)) {
         view::RefreshFrameLook();
+        if (g_forced_contrast) view::FrameLookBits().store(view::EncodeFrameLook(view::FrameLook{false, true}));
         view::ApplyFrameCaption(hwnd, view::CurrentFrameLook());
         view::PaintBackBar(hwnd, static_cast<int>(reinterpret_cast<intptr_t>(GetPropW(hwnd, kBackStateProp))));
       }
@@ -238,7 +244,8 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* modeName = mode == 0 ? L"light" : mode == 1 ? L"dark" : L"contrast";
     SetAppsLight(dark ? 0 : 1);
 #ifndef PREVIEW_BEFORE
-    if (mode == 2) {
+    g_forced_contrast = mode == 2;
+    if (g_forced_contrast) {
       view::FrameLookBits().store(view::EncodeFrameLook(view::FrameLook{false, true}));
     } else {
       view::RefreshFrameLook();
@@ -259,6 +266,7 @@ int wmain(int argc, wchar_t** argv) {
   }
 
 #ifndef PREVIEW_BEFORE
+  g_forced_contrast = false;
   // החלפה חיה: החלון נפתח באחד המצבים, Windows מחליף את ההגדרה והחלון מתעדכן בלי להיפתח מחדש.
   for (int direction = 0; direction < 2; ++direction) {
     const bool toDark = direction == 0;

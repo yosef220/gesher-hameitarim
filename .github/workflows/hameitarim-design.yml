@@ -211,10 +211,15 @@ jobs:
           retention-days: 3
 
   window-frame-render:
-    name: צילומי מסגרת החלון על Windows
+    # windows-2022 הוא מבוסס Windows 10: בלי צבע כותרת מותאם, רק מצב כהה. windows-2025 מבוסס Windows 11
+    name: צילומי מסגרת החלון על Windows (${{ matrix.os }})
     needs: window-frame-build
-    runs-on: windows-2022
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -237,7 +242,7 @@ jobs:
           $screens = New-Item -ItemType Directory -Force -Path screens
           foreach ($file in Get-ChildItem $raw -Filter *.bmp) {
             $image = [Drawing.Image]::FromFile($file.FullName)
-            $image.Save((Join-Path $screens.FullName ($file.BaseName + '.png')), [Drawing.Imaging.ImageFormat]::Png)
+            $image.Save((Join-Path $screens.FullName ($file.BaseName + '-${{ matrix.os }}.png')), [Drawing.Imaging.ImageFormat]::Png)
             $image.Dispose()
           }
           $count = @(Get-ChildItem $screens -Filter *.png).Count
@@ -255,7 +260,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: window-frame-screens
+          name: window-frame-screens-${{ matrix.os }}
           path: screens/
           retention-days: 30
 
