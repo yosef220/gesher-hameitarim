@@ -17,7 +17,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 foreach ($name in 'Get-NetworkDiagnosisTargets', 'Get-NetworkFilterName', 'Get-NetworkHostVerdict',
         'Get-NetworkDiagnosisSummary', 'ConvertTo-NetworkHostName', 'Initialize-NetworkProbeType', 'ConvertTo-NetworkFacts',
-        'Invoke-NetworkProbe', 'Start-NetworkCheck', 'Complete-NetworkCheck', 'Get-NetworkCheckReport') {
+        'Invoke-NetworkProbe', 'Start-NetworkCheck', 'Complete-NetworkCheck', 'Get-NetworkCheckReport',
+        'Show-NetworkCheckReport', 'Invoke-NetworkCheck') {
     $definitions = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -222,6 +223,129 @@ foreach ($language in 'he', 'en') {
     Assert-Net (-not $problems.Message.Contains('{0}') -and -not $problems.Message.Contains([string][char]0x2022)) "[$language] findings are paragraphs, with no bullets or placeholders"
     Assert-Net ($problems.Message.Contains("`n`n")) "[$language] findings are separated by a blank line"
 }
+$script:GesherUiLanguage = 'en'
+
+# הזרימה של הממשק (Invoke-NetworkCheck ו-Show-NetworkCheckReport), בלי חלון אמיתי: הדיאלוגים, המצב העסוק,
+# הבדיקה ושורת המצב מוחלפים בפונקציות שרושמות מה נקרא, וטיימר ה-Dispatcher של הזרימה רץ באמת.
+# זה בודק את ההיגיון, ולא לחיצה על כפתור אמיתי או דיאלוג WPF אמיתי.
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+$script:Calls = New-Object System.Collections.ArrayList
+$script:Answers = New-Object System.Collections.Queue
+$script:Shown = @{}
+$script:IsBusy = $false
+$script:NetworkCheck = $null
+$script:FakeResults = @()
+$script:StartFails = $false
+$statusMessage = [pscustomobject]@{ Text = '' }
+function Set-Busy([bool] $busy, [string] $msg = '') { $script:IsBusy = $busy; [void]$script:Calls.Add("busy:$busy") ; $script:BusyMessage = $msg }
+function Write-PanelLog([string] $message) { [void]$script:Calls.Add("log") }
+function Show-ModernConfirmDialog {
+    param([string] $Title, [string] $Message, [string] $Detail = $null, [string] $ConfirmText = '', [string] $CancelText = '', [switch] $IsWarning)
+    [void]$script:Calls.Add('confirm')
+    $script:Shown = @{ Kind = 'confirm'; Title = $Title; Message = $Message; Detail = $Detail; ConfirmText = $ConfirmText; CancelText = $CancelText; Warning = [bool]$IsWarning }
+    $script:AllShown.Add($script:Shown) | Out-Null
+    return [bool]$script:Answers.Dequeue()
+}
+function Show-ModernMessageDialog {
+    param([string] $Title, [string] $Message, [bool] $IsError = $false)
+    [void]$script:Calls.Add('message')
+    $script:Shown = @{ Kind = 'message'; Title = $Title; Message = $Message; IsError = $IsError }
+    $script:AllShown.Add($script:Shown) | Out-Null
+}
+function Start-NetworkCheck($targets, [int] $timeoutMs = 8000) {
+    [void]$script:Calls.Add('start')
+    if ($script:StartFails) { throw 'probe type missing' }
+    return [pscustomobject]@{ Done = $true }
+}
+function Complete-NetworkCheck($batch, $targets) { return $script:FakeResults }
+function Wait-Ui([int] $milliseconds) {
+    $frame = New-Object System.Windows.Threading.DispatcherFrame
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds($milliseconds)
+    $timer.Add_Tick({ $timer.Stop(); $frame.Continue = $false }.GetNewClosure())
+    $timer.Start()
+    [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+}
+function Reset-Flow([bool[]] $answers) {
+    $script:Calls.Clear(); $script:Answers.Clear(); $script:AllShown = New-Object System.Collections.ArrayList
+    foreach ($answer in $answers) { $script:Answers.Enqueue($answer) }
+    $script:IsBusy = $false; $script:NetworkCheck = $null; $script:StartFails = $false; $script:BusyMessage = $null
+    $statusMessage.Text = 'untouched'
+}
+function Read-Calls { return (@($script:Calls) -join ',') }
+$script:GesherUiLanguage = 'he'
+$okResults = @((New-Item2 'a.com' 'ok'), (New-Item2 'b.com' 'ok'))
+$problemResults = @((New-Item2 'p.com' 'inspected' @('inspected') 'NetFree'), (New-Item2 'q.com' 'ok'))
+
+# ביטול באישור: שום בדיקה לא מתחילה והמצב לא נהיה עסוק.
+Reset-Flow @($false)
+Invoke-NetworkCheck
+Assert-Net ((Read-Calls) -eq 'confirm') "flow: cancelling the confirmation does nothing else ($(Read-Calls))"
+Assert-Net (-not $script:IsBusy -and $null -eq $script:NetworkCheck) 'flow: cancel leaves the panel idle'
+Assert-Net ($script:AllShown[0].Title -eq (Get-GesherText 'cp_net_title') -and $script:AllShown[0].Message -eq (Get-GesherText 'cp_net_intro')) 'flow: the confirmation explains the check'
+Assert-Net ($script:AllShown[0].ConfirmText -eq (Get-GesherText 'cp_net_run') -and $script:AllShown[0].CancelText -eq (Get-GesherText 'cp_update_cancel')) 'flow: the confirmation buttons are Run and Cancel'
+$expectedHosts = (@(Get-NetworkDiagnosisTargets) | ForEach-Object { $_.Host }) -join "`n"
+Assert-Net ($script:AllShown[0].Detail -eq $expectedHosts) 'flow: the confirmation lists every address that will be contacted'
+
+# הרצה, תוצאה תקינה: עסוק, בדיקה, ואז לא עסוק והודעה אחת.
+Reset-Flow @($true)
+$script:FakeResults = $okResults
+Invoke-NetworkCheck
+Assert-Net ($script:IsBusy -and $script:BusyMessage -eq (Get-GesherText 'cp_net_running')) 'flow: running shows the busy state with its message'
+Assert-Net ($null -ne $script:NetworkCheck) 'flow: a check in progress is remembered'
+Wait-Ui 1200
+Assert-Net ((Read-Calls) -eq 'confirm,busy:True,start,busy:False,message') "flow: ok result is confirm, busy, start, idle, one message ($(Read-Calls))"
+Assert-Net ($script:Shown.Message -eq (Get-GesherText 'cp_net_ok') -and -not $script:Shown.IsError) 'flow: ok message'
+Assert-Net (-not $script:IsBusy -and $null -eq $script:NetworkCheck) 'flow: the panel is idle and the check forgotten after the result'
+
+# בעיה והעתקה: הנוסח בלוח ושורת המצב.
+Reset-Flow @($true, $true)
+$script:FakeResults = $problemResults
+Invoke-NetworkCheck
+Wait-Ui 1200
+Assert-Net ((Read-Calls) -eq 'confirm,busy:True,start,busy:False,confirm') "flow: problem result asks to copy ($(Read-Calls))"
+$problemShown = $script:AllShown[1]
+$expectedReport = Get-NetworkCheckReport $problemResults
+Assert-Net ($problemShown.Title -eq $expectedReport.Title -and $problemShown.Message -eq $expectedReport.Message -and $problemShown.Detail -eq $expectedReport.Detail) 'flow: the problem dialog shows the report'
+Assert-Net ($problemShown.ConfirmText -eq (Get-GesherText 'cp_net_copy') -and $problemShown.CancelText -eq (Get-GesherText 'cp_net_close') -and $problemShown.Warning) 'flow: the problem dialog offers copy and close'
+Assert-Net ($statusMessage.Text -eq (Get-GesherText 'cp_net_copied')) "flow: copying says so in the status line ($($statusMessage.Text))"
+$clipboard = $null
+foreach ($attempt in 1..5) { try { $clipboard = [System.Windows.Clipboard]::GetText(); break } catch { Start-Sleep -Milliseconds 200 } }
+Assert-Net ($clipboard -eq $expectedReport.Request) 'flow: the request text is on the clipboard'
+
+# בעיה בלי העתקה: הלוח ושורת המצב לא נוגעים.
+[System.Windows.Clipboard]::SetText('before')
+Reset-Flow @($true, $false)
+$script:FakeResults = $problemResults
+Invoke-NetworkCheck
+Wait-Ui 1200
+Assert-Net ($statusMessage.Text -eq 'untouched') 'flow: closing without copying leaves the status line alone'
+Assert-Net ([System.Windows.Clipboard]::GetText() -eq 'before') 'flow: closing without copying leaves the clipboard alone'
+
+# הבדיקה נכשלת כבר בהתחלה: לא נשאר עסוק, והודעת שגיאה.
+Reset-Flow @($true)
+$script:StartFails = $true
+Invoke-NetworkCheck
+Assert-Net ((Read-Calls) -eq 'confirm,busy:True,start,busy:False,log,message') "flow: a failure to start ends busy and tells the user ($(Read-Calls))"
+Assert-Net ($script:Shown.IsError -and $script:Shown.Message -eq (Get-GesherText 'cp_net_failed' @('probe type missing'))) 'flow: the failure message carries the reason'
+Assert-Net ($null -eq $script:NetworkCheck -and -not $script:IsBusy) 'flow: a failed start leaves nothing behind'
+
+# מוגן מפני הפעלה כפולה: כשהמרכז עסוק, או בדיקה כבר רצה, לא קורה כלום.
+Reset-Flow @($true)
+$script:IsBusy = $true
+Invoke-NetworkCheck
+Assert-Net ((Read-Calls) -eq '') 'flow: nothing happens while the panel is busy'
+Reset-Flow @($true)
+$script:NetworkCheck = @{ Running = $true }
+Invoke-NetworkCheck
+Assert-Net ((Read-Calls) -eq '') 'flow: a second check does not start over a running one'
+
+# דוח כשאין חיבור: הודעה אחת בלי בקשה, ללא כפתור העתקה.
+Reset-Flow @($true)
+$script:FakeResults = @((New-Item2 'a.com' 'unreachable' @('unreachable')), (New-Item2 'b.com' 'unreachable' @('unreachable')))
+Invoke-NetworkCheck
+Wait-Ui 1200
+Assert-Net ((Read-Calls) -eq 'confirm,busy:True,start,busy:False,message' -and $script:Shown.Message -eq (Get-GesherText 'cp_net_offline')) 'flow: offline is one message'
 $script:GesherUiLanguage = 'en'
 
 if ($Live) {
