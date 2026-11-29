@@ -330,7 +330,6 @@
                     <!-- רשת -->
                     <TextBlock Text="{DynamicResource Text_cp_network_title}" Style="{StaticResource RailTitle}"/>
                     <Button Name="BtnProxyAll" Content="{DynamicResource Text_cp_btn_proxy_all}" ToolTip="{DynamicResource Text_cp_proxy_desc}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
-                    <Button Name="BtnNetworkCheck" Content="{DynamicResource Text_cp_btn_net_check}" ToolTip="{DynamicResource Text_cp_net_check_tip}" HorizontalAlignment="Left" Margin="0,8,0,0"/>
                 </StackPanel>
             </ScrollViewer>
         </Grid>
@@ -342,11 +341,13 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock Name="StatusMessage" Grid.Column="0" Text="{DynamicResource Text_cp_status_ready}" Style="{StaticResource TextCaption}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
             <ProgressBar Name="ActivityBar" Grid.Column="1" Width="140" IsIndeterminate="False" Visibility="Hidden" VerticalAlignment="Center" Margin="16,0"/>
-            <Button Name="BtnOpenLogs" Grid.Column="2" Style="{StaticResource LinkButton}" FontSize="12" Content="{DynamicResource Text_cp_btn_open_logs}" VerticalAlignment="Center"/>
-            <Button Name="BtnAbout" Grid.Column="3" Style="{StaticResource LinkButton}" FontSize="12" Margin="16,0,0,0" Content="{DynamicResource Text_cp_btn_about}" VerticalAlignment="Center"/>
+            <Button Name="BtnNetworkCheck" Grid.Column="2" Style="{StaticResource LinkButton}" FontSize="12" Content="{DynamicResource Text_cp_btn_net_check}" ToolTip="{DynamicResource Text_cp_net_check_tip}" VerticalAlignment="Center"/>
+            <Button Name="BtnOpenLogs" Grid.Column="3" Style="{StaticResource LinkButton}" FontSize="12" Margin="16,0,0,0" Content="{DynamicResource Text_cp_btn_open_logs}" VerticalAlignment="Center"/>
+            <Button Name="BtnAbout" Grid.Column="4" Style="{StaticResource LinkButton}" FontSize="12" Margin="16,0,0,0" Content="{DynamicResource Text_cp_btn_about}" VerticalAlignment="Center"/>
         </Grid>
     </Grid>
     </ScrollViewer>
