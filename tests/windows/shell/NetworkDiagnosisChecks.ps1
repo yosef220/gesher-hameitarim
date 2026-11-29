@@ -57,6 +57,9 @@ $verdicts = @(
     @{ Name = 'unreachable'; Facts = @{ Connected = $false }; Target = $google; Code = 'unreachable'; Findings = @('unreachable'); Notes = @(); Filter = $null },
     @{ Name = 'chain not trusted'; Facts = @{ ChainTrusted = $false }; Target = $google; Code = 'untrusted'; Findings = @('untrusted'); Notes = @(); Filter = $null },
     @{ Name = 'name mismatch'; Facts = @{ NameMatches = $false }; Target = $google; Code = 'untrusted'; Findings = @('untrusted'); Notes = @(); Filter = $null },
+    @{ Name = 'trust not checked is not untrusted'; Facts = @{ ChainTrusted = $null; NameMatches = $null }; Target = $google; Code = 'ok'; Findings = @(); Notes = @('trust-unchecked'); Filter = $null },
+    @{ Name = 'one trust fact missing is still not checked'; Facts = @{ ChainTrusted = $true; NameMatches = $null }; Target = $google; Code = 'ok'; Findings = @(); Notes = @('trust-unchecked'); Filter = $null },
+    @{ Name = 'a known false wins over a missing fact'; Facts = @{ ChainTrusted = $false; NameMatches = $null }; Target = $google; Code = 'untrusted'; Findings = @('untrusted'); Notes = @(); Filter = $null },
     @{ Name = '418'; Facts = @{ HttpCode = 418 }; Target = $google; Code = 'blocked'; Findings = @('blocked'); Notes = @(); Filter = $null },
     @{ Name = 'other 4xx is not a block'; Facts = @{ HttpCode = 403 }; Target = $google; Code = 'ok'; Findings = @(); Notes = @(); Filter = $null },
     @{ Name = 'inspected by NetFree'; Facts = @{ IssuerOrg = 'NetFree'; IssuerCn = 'NetFree CA' }; Target = $google; Code = 'inspected'; Findings = @('inspected'); Notes = @(); Filter = 'NetFree' },
@@ -71,6 +74,8 @@ $verdicts = @(
     @{ Name = 'http version not checked'; Facts = @{ HttpVersion = $null }; Target = $google; Code = 'ok'; Findings = @(); Notes = @('http-version-unchecked'); Filter = $null },
     @{ Name = 'http 1.1 where h2 is not expected'; Facts = @{ HttpVersion = '1.1' }; Target = $plain; Code = 'ok'; Findings = @(); Notes = @(); Filter = $null },
     @{ Name = 'issuer not read'; Facts = @{ IssuerOrg = $null; IssuerCn = $null }; Target = $google; Code = 'ok'; Findings = @(); Notes = @('issuer-unknown'); Filter = $null },
+    @{ Name = 'notes keep their order'; Facts = @{ ChainTrusted = $null; NameMatches = $null; IssuerOrg = $null; IssuerCn = $null; HttpVersion = $null }; Target = $google
+       Code = 'ok'; Findings = @(); Notes = @('trust-unchecked', 'issuer-unknown', 'http-version-unchecked'); Filter = $null },
     # הסדר: untrusted לפני blocked לפני inspected לפני no-http2, וכל הממצאים נשמרים.
     @{ Name = 'order: untrusted first'; Facts = @{ ChainTrusted = $false; HttpCode = 418; IssuerOrg = 'NetFree'; HttpVersion = '1.1' }; Target = $google
        Code = 'untrusted'; Findings = @('untrusted', 'blocked', 'inspected', 'no-http2'); Notes = @(); Filter = 'NetFree' },
@@ -139,6 +144,7 @@ $unresolved = Invoke-NetworkProbe 'no-such-host.invalid' 4000
 Assert-Net ($unresolved -is [hashtable] -and $unresolved.Host -eq 'no-such-host.invalid') 'probe returns the facts for the host'
 Assert-Net (-not $unresolved.Connected -and $unresolved.Error) "probe of an unresolved name fails with an error: $($unresolved.Error)"
 Assert-Net ($null -eq $unresolved.HttpCode -and $null -eq $unresolved.HttpVersion) 'a failed probe has no HTTP facts'
+Assert-Net ($null -eq $unresolved.ChainTrusted -and $null -eq $unresolved.NameMatches) 'a failed probe has no trust facts'
 $refused = Invoke-NetworkProbe '127.0.0.1' 4000
 Assert-Net (-not $refused.Connected -and $refused.Error) "probe of a closed local port fails with an error: $($refused.Error)"
 $verdict = Get-NetworkHostVerdict $unresolved $google

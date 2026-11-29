@@ -440,7 +440,11 @@ function Get-NetworkHostVerdict($facts, $target) {
         [void]$findings.Add('unreachable')
         return @{ Code = 'unreachable'; Findings = @($findings); Filter = $filter; Notes = @($notes) }
     }
-    if (-not $facts.ChainTrusted -or -not $facts.NameMatches) { [void]$findings.Add('untrusted') }
+    if ($facts.ChainTrusted -eq $false -or $facts.NameMatches -eq $false) {
+        [void]$findings.Add('untrusted')
+    } elseif ($null -eq $facts.ChainTrusted -or $null -eq $facts.NameMatches) {
+        [void]$notes.Add('trust-unchecked')
+    }
     if ($null -ne $facts.HttpCode -and [int]$facts.HttpCode -eq 418) { [void]$findings.Add('blocked') }
     # ספק סינון מוכר בשם המנפיק הוא סימן ליירוט גם בכתובת בלי מנפיק צפוי קבוע (כמו GitHub).
     if ($filter) {
@@ -510,6 +514,7 @@ namespace Gesher {
         public bool Connected;
         public string Error;
         public string Issuer;
+        public bool Validated;
         public bool ChainTrusted;
         public bool NameMatches;
         // לאבחון בלבד: הערך הגולמי של SslPolicyErrors, האם הגיעה תעודה, נושאה, והפרוטוקול שנבחר.
@@ -535,28 +540,36 @@ namespace Gesher {
                 if (!connect.AsyncWaitHandle.WaitOne(timeoutMs)) { facts.Error = "timeout"; return facts; }
                 client.EndConnect(connect);
                 SslPolicyErrors errors = SslPolicyErrors.None;
-                X509Certificate certificate = null;
+                bool validated = false;
+                string issuer = null, subject = null;
                 using (SslStream ssl = new SslStream(client.GetStream(), false,
                         delegate(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors e) {
-                            certificate = cert; errors = e; return true;
+                            // התעודה נקראת כאן, בזמן שה-handle שלה חי: אחרי סגירת ה-SslStream היא כבר לא תקפה.
+                            validated = true;
+                            errors = e;
+                            if (cert != null) {
+                                try {
+                                    X509Certificate2 parsed = new X509Certificate2(cert);
+                                    issuer = parsed.Issuer;
+                                    subject = parsed.Subject;
+                                } catch (Exception) { }
+                            }
+                            return true;
                         })) {
                     ssl.ReadTimeout = timeoutMs;
                     ssl.WriteTimeout = timeoutMs;
                     ssl.AuthenticateAsClient(host);
                     facts.Protocol = ssl.SslProtocol.ToString();
-                    if (certificate == null) certificate = ssl.RemoteCertificate;
                 }
                 facts.Connected = true;
+                facts.Validated = validated;
                 facts.PolicyErrors = (int)errors;
-                facts.HadCertificate = certificate != null;
-                if (certificate != null) {
-                    X509Certificate2 parsed = new X509Certificate2(certificate);
-                    facts.Issuer = parsed.Issuer;
-                    facts.Subject = parsed.Subject;
-                }
-                facts.ChainTrusted = certificate != null && (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0
-                    && (errors & SslPolicyErrors.RemoteCertificateNotAvailable) == 0;
-                facts.NameMatches = (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0;
+                facts.Issuer = issuer;
+                facts.Subject = subject;
+                facts.HadCertificate = (errors & SslPolicyErrors.RemoteCertificateNotAvailable) == 0;
+                SslPolicyErrors trustErrors = SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNotAvailable;
+                facts.ChainTrusted = validated && (errors & trustErrors) == 0;
+                facts.NameMatches = validated && (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0;
             } catch (Exception ex) {
                 facts.Error = ex.Message;
             } finally {
@@ -637,7 +650,7 @@ namespace Gesher {
 # דיווח HTTP/2, '1.1' כשדיווח אחרת, ו-$null כשהבדיקה לא התקבלה (למשל Windows ישן בלי HTTP/2 ב-WinHTTP).
 function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
     $facts = @{ Host = $hostName; Connected = $false; Error = $null; IssuerOrg = $null; IssuerCn = $null
-                ChainTrusted = $false; NameMatches = $false; HttpCode = $null; HttpVersion = $null }
+                ChainTrusted = $null; NameMatches = $null; HttpCode = $null; HttpVersion = $null }
     try {
         Initialize-NetworkProbeType
         $tls = [Gesher.NetworkProbeNative]::Tls($hostName, $timeoutMs)
@@ -647,8 +660,12 @@ function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
     }
     if (-not $tls.Connected) { $facts.Error = if ($tls.Error) { $tls.Error } else { 'failed' }; return $facts }
     $facts.Connected = $true
-    $facts.ChainTrusted = $tls.ChainTrusted
-    $facts.NameMatches = $tls.NameMatches
+    if ($tls.Error) { $facts.Error = $tls.Error }
+    # אמון ושם נקבעים רק כש-callback של האימות באמת רץ; אחרת הם נשארים $null, כלומר לא נבדקו.
+    if ($tls.Validated) {
+        $facts.ChainTrusted = $tls.ChainTrusted
+        $facts.NameMatches = $tls.NameMatches
+    }
     $facts.Debug = @{ PolicyErrors = $tls.PolicyErrors; HadCertificate = $tls.HadCertificate; Subject = $tls.Subject
                       Issuer = $tls.Issuer; Protocol = $tls.Protocol }
     if ($tls.Issuer) {
