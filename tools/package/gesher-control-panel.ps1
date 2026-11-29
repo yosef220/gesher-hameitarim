@@ -492,52 +492,162 @@ function ConvertTo-NetworkHostName([string] $text) {
     return $value.ToLowerInvariant()
 }
 
-# בדיקה חיה של כתובת אחת: TLS ב-443 והתעודה, ואז קוד וגרסת HTTP דרך curl.exe (Windows PowerShell 5.1 לא חושף
-# ALPN). בלי curl.exe, HttpCode ו-HttpVersion נשארים $null, ופסק הדין מציין שלא נבדקו.
+# בדיקה חיה: לחיצת יד TLS והתעודה, וקוד וגרסת HTTP דרך WinHTTP של Windows. הקוד ב-C# ולא ב-PowerShell,
+# כי callback של PowerShell לא קלט את התעודה בריצה אמיתית (נמדד ב-CI: המנפיק יצא ריק), ו-curl.exe
+# שמגיע עם Windows בנוי בלי HTTP/2 (נמדד: גרסה 1.1 גם מול Google). WinHTTP תומך ב-HTTP/2 ומדווח את
+# הפרוטוקול שנבחר. הכל ישיר, בלי פרוקסי, ובלי לשלוח נתונים מעבר ללחיצת יד ובקשת HEAD לשורש.
+function Initialize-NetworkProbeType {
+    if ('Gesher.NetworkProbeNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
+
+namespace Gesher {
+    public sealed class NetworkTlsFacts {
+        public bool Connected;
+        public string Error;
+        public string Issuer;
+        public bool ChainTrusted;
+        public bool NameMatches;
+    }
+
+    public sealed class NetworkHttpFacts {
+        public bool Answered;
+        public int Status;
+        public bool Http2;
+        public int Win32Error;
+    }
+
+    public static class NetworkProbeNative {
+        public static NetworkTlsFacts Tls(string host, int timeoutMs) {
+            NetworkTlsFacts facts = new NetworkTlsFacts();
+            TcpClient client = new TcpClient();
+            try {
+                IAsyncResult connect = client.BeginConnect(host, 443, null, null);
+                if (!connect.AsyncWaitHandle.WaitOne(timeoutMs)) { facts.Error = "timeout"; return facts; }
+                client.EndConnect(connect);
+                SslPolicyErrors errors = SslPolicyErrors.None;
+                X509Certificate certificate = null;
+                using (SslStream ssl = new SslStream(client.GetStream(), false,
+                        delegate(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors e) {
+                            certificate = cert; errors = e; return true;
+                        })) {
+                    ssl.ReadTimeout = timeoutMs;
+                    ssl.WriteTimeout = timeoutMs;
+                    ssl.AuthenticateAsClient(host);
+                    if (certificate == null) certificate = ssl.RemoteCertificate;
+                }
+                facts.Connected = true;
+                if (certificate != null) facts.Issuer = new X509Certificate2(certificate).Issuer;
+                facts.ChainTrusted = certificate != null && (errors & SslPolicyErrors.RemoteCertificateChainErrors) == 0
+                    && (errors & SslPolicyErrors.RemoteCertificateNotAvailable) == 0;
+                facts.NameMatches = (errors & SslPolicyErrors.RemoteCertificateNameMismatch) == 0;
+            } catch (Exception ex) {
+                facts.Error = ex.Message;
+            } finally {
+                client.Close();
+            }
+            return facts;
+        }
+
+        [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr WinHttpOpen(string agent, uint accessType, string proxy, string bypass, uint flags);
+        [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr WinHttpConnect(IntPtr session, string server, ushort port, uint reserved);
+        [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr WinHttpOpenRequest(IntPtr connect, string verb, string path, string version,
+            string referrer, IntPtr acceptTypes, uint flags);
+        [DllImport("winhttp.dll", SetLastError = true)]
+        static extern bool WinHttpSetTimeouts(IntPtr handle, int resolve, int connect, int send, int receive);
+        [DllImport("winhttp.dll", SetLastError = true)]
+        static extern bool WinHttpSetOption(IntPtr handle, uint option, ref uint buffer, uint length);
+        [DllImport("winhttp.dll", SetLastError = true)]
+        static extern bool WinHttpQueryOption(IntPtr handle, uint option, ref uint buffer, ref uint length);
+        [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool WinHttpSendRequest(IntPtr request, string headers, uint headersLength, IntPtr optional,
+            uint optionalLength, uint totalLength, UIntPtr context);
+        [DllImport("winhttp.dll", SetLastError = true)]
+        static extern bool WinHttpReceiveResponse(IntPtr request, IntPtr reserved);
+        [DllImport("winhttp.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool WinHttpQueryHeaders(IntPtr request, uint level, string name, ref uint buffer,
+            ref uint length, IntPtr index);
+        [DllImport("winhttp.dll", SetLastError = true)]
+        static extern bool WinHttpCloseHandle(IntPtr handle);
+
+        const uint NoProxy = 1, SecureFlag = 0x00800000, EnableHttpProtocol = 133, HttpProtocolUsed = 134;
+        const uint Http2Flag = 1, QueryStatusCode = 19, QueryFlagNumber = 0x20000000;
+
+        // HEAD לשורש ב-HTTPS, ישירות. Answered רק כשהתקבלה תשובה. Http2 לפי הפרוטוקול ש-WinHTTP דיווח.
+        public static NetworkHttpFacts Http(string host, int timeoutMs) {
+            NetworkHttpFacts facts = new NetworkHttpFacts();
+            IntPtr session = IntPtr.Zero, connect = IntPtr.Zero, request = IntPtr.Zero;
+            try {
+                session = WinHttpOpen("Meitar-network-check", NoProxy, null, null, 0);
+                if (session == IntPtr.Zero) { facts.Win32Error = Marshal.GetLastWin32Error(); return facts; }
+                WinHttpSetTimeouts(session, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+                uint enable = Http2Flag;
+                WinHttpSetOption(session, EnableHttpProtocol, ref enable, 4);
+                connect = WinHttpConnect(session, host, 443, 0);
+                if (connect == IntPtr.Zero) { facts.Win32Error = Marshal.GetLastWin32Error(); return facts; }
+                request = WinHttpOpenRequest(connect, "HEAD", "/", null, null, IntPtr.Zero, SecureFlag);
+                if (request == IntPtr.Zero) { facts.Win32Error = Marshal.GetLastWin32Error(); return facts; }
+                if (!WinHttpSendRequest(request, null, 0, IntPtr.Zero, 0, 0, UIntPtr.Zero)
+                    || !WinHttpReceiveResponse(request, IntPtr.Zero)) {
+                    facts.Win32Error = Marshal.GetLastWin32Error();
+                    return facts;
+                }
+                uint status = 0, size = 4;
+                if (WinHttpQueryHeaders(request, QueryStatusCode | QueryFlagNumber, null, ref status, ref size, IntPtr.Zero)) {
+                    facts.Status = (int)status;
+                }
+                uint used = 0;
+                size = 4;
+                if (WinHttpQueryOption(request, HttpProtocolUsed, ref used, ref size)) {
+                    facts.Http2 = (used & Http2Flag) != 0;
+                }
+                facts.Answered = true;
+            } finally {
+                if (request != IntPtr.Zero) WinHttpCloseHandle(request);
+                if (connect != IntPtr.Zero) WinHttpCloseHandle(connect);
+                if (session != IntPtr.Zero) WinHttpCloseHandle(session);
+            }
+            return facts;
+        }
+    }
+}
+'@
+}
+
+# בדיקה חיה של כתובת אחת. אותן עובדות שמצפה להן Get-NetworkHostVerdict. HttpVersion הוא '2' כש-WinHTTP
+# דיווח HTTP/2, '1.1' כשדיווח אחרת, ו-$null כשהבדיקה לא התקבלה (למשל Windows ישן בלי HTTP/2 ב-WinHTTP).
 function Invoke-NetworkProbe([string] $hostName, [int] $timeoutMs = 8000) {
     $facts = @{ Host = $hostName; Connected = $false; Error = $null; IssuerOrg = $null; IssuerCn = $null
                 ChainTrusted = $false; NameMatches = $false; HttpCode = $null; HttpVersion = $null }
-    $client = New-Object System.Net.Sockets.TcpClient
     try {
-        $connect = $client.BeginConnect($hostName, 443, $null, $null)
-        if (-not $connect.AsyncWaitHandle.WaitOne($timeoutMs)) { $facts.Error = 'timeout'; return $facts }
-        $client.EndConnect($connect)
-        $seen = @{ Cert = $null; Errors = [System.Net.Security.SslPolicyErrors]::None }
-        $callback = [System.Net.Security.RemoteCertificateValidationCallback]({
-            param($sender, $certificate, $chain, $errors)
-            $seen.Cert = $certificate
-            $seen.Errors = $errors
-            return $true
-        }.GetNewClosure())
-        $ssl = New-Object System.Net.Security.SslStream($client.GetStream(), $false, $callback)
-        try {
-            $ssl.ReadTimeout = $timeoutMs
-            $ssl.WriteTimeout = $timeoutMs
-            $ssl.AuthenticateAsClient($hostName)
-        } finally { $ssl.Dispose() }
-        $facts.Connected = $true
-        if ($seen.Cert) {
-            $certificate = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($seen.Cert)
-            $issuer = $certificate.IssuerName.Name
-            if ($issuer -match '(?:^|,\s*)O=("([^"]*)"|[^,]*)') { $facts.IssuerOrg = ($Matches[1] -replace '^"|"$', '').Trim() }
-            if ($issuer -match '(?:^|,\s*)CN=("([^"]*)"|[^,]*)') { $facts.IssuerCn = ($Matches[1] -replace '^"|"$', '').Trim() }
-        }
-        $facts.ChainTrusted = -not ($seen.Errors -band [System.Net.Security.SslPolicyErrors]::RemoteCertificateChainErrors)
-        $facts.NameMatches = -not ($seen.Errors -band [System.Net.Security.SslPolicyErrors]::RemoteCertificateNameMismatch)
+        Initialize-NetworkProbeType
+        $tls = [Gesher.NetworkProbeNative]::Tls($hostName, $timeoutMs)
     } catch {
         $facts.Error = $_.Exception.Message
         return $facts
-    } finally { $client.Close() }
-    $curl = Join-Path ([Environment]::GetFolderPath('System')) 'curl.exe'
-    if (Test-Path -LiteralPath $curl) {
-        try {
-            $out = & $curl --silent --head --max-time ([Math]::Ceiling($timeoutMs / 1000)) --output NUL --write-out '%{http_code} %{http_version}' "https://$hostName/" 2>$null
-            if ("$out".Trim() -match '^(\d{3}) (\S+)$') {
-                if ([int]$Matches[1] -gt 0) { $facts.HttpCode = [int]$Matches[1] }
-                if ($Matches[2] -ne '0') { $facts.HttpVersion = $Matches[2] }
-            }
-        } catch { }
     }
+    if (-not $tls.Connected) { $facts.Error = if ($tls.Error) { $tls.Error } else { 'failed' }; return $facts }
+    $facts.Connected = $true
+    $facts.ChainTrusted = $tls.ChainTrusted
+    $facts.NameMatches = $tls.NameMatches
+    if ($tls.Issuer) {
+        if ($tls.Issuer -match '(?:^|,\s*)O=("([^"]*)"|[^,]*)') { $facts.IssuerOrg = ($Matches[1] -replace '^"|"$', '').Trim() }
+        if ($tls.Issuer -match '(?:^|,\s*)CN=("([^"]*)"|[^,]*)') { $facts.IssuerCn = ($Matches[1] -replace '^"|"$', '').Trim() }
+    }
+    try {
+        $http = [Gesher.NetworkProbeNative]::Http($hostName, $timeoutMs)
+        if ($http.Answered) {
+            if ($http.Status -gt 0) { $facts.HttpCode = $http.Status }
+            $facts.HttpVersion = if ($http.Http2) { '2' } else { '1.1' }
+        }
+    } catch { }
     return $facts
 }
 

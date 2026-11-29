@@ -14,7 +14,7 @@ $tokens = $null; $parseErrors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 foreach ($name in 'Get-NetworkDiagnosisTargets', 'Get-NetworkFilterName', 'Get-NetworkHostVerdict',
-        'Get-NetworkDiagnosisSummary', 'ConvertTo-NetworkHostName', 'Invoke-NetworkProbe') {
+        'Get-NetworkDiagnosisSummary', 'ConvertTo-NetworkHostName', 'Initialize-NetworkProbeType', 'Invoke-NetworkProbe') {
     $definitions = @($ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
