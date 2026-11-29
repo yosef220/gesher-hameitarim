@@ -45,7 +45,7 @@ struct CostSink final : INetworkConnectionCostEvents {
     if (!n) delete this;
     return n;
   }
-  HRESULT STDMETHODCALLTYPE ConnectionCostChanged(GUID, NLM_CONNECTION_COST) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE ConnectionCostChanged(GUID, DWORD) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE ConnectionDataPlanStatusChanged(GUID) override { return S_OK; }
 };
 
