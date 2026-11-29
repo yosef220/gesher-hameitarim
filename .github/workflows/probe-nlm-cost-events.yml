@@ -1,0 +1,39 @@
+name: probe-nlm-cost-events
+
+# Copyright (C) 2026 The Gesher HaMeitarim Authors (גשר המיתרים); SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+# בדיקה אבחונית ל-#469 (docs/he/13-finish-waves-plan.md): למה Advise ל-Network List Manager נכשל ב-CI
+# עם 0x80040202. רצה רק מדחיפה שנוגעת בקבצים שלה, על שני ה-runners של Windows. היא לא קובעת אם גרסה
+# מוכנה ולא מחליפה את ci.yml.
+on:
+  push:
+    paths:
+      - 'probes/nlm-cost-events/**'
+      - '.github/workflows/probe-nlm-cost-events.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build the probe
+        shell: cmd
+        run: cl /nologo /std:c++17 /EHsc /W4 probes\nlm-cost-events\probe.cc /Fe:nlm-probe.exe ole32.lib uuid.lib
+      - name: Windows and the Network List Manager service
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List | Out-String)
+          Get-Service netprofm, nlasvc | Format-Table Name, Status, StartType | Out-String
+      - name: Advise to the Network List Manager, for each apartment, interface and sink
+        shell: pwsh
+        run: |
+          & .\nlm-probe.exe
+          "exit code: $LASTEXITCODE"
