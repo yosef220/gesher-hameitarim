@@ -1,8 +1,10 @@
 /* Copyright (C) 2026 The Gesher Authors. SPDX-License-Identifier: Apache-2.0 */
 /*
- * Native Gesher-host dialogs. Match the Control Center's light, blue-accent
- * surfaces without changing Windows control classes, accessibility, tab order,
- * or the default-deny behavior of permission/account prompts.
+ * Native Gesher-host dialogs. They take their colors from the same design
+ * tokens as the Control Center (gesher_tokens.h, generated from ui/tokens.json),
+ * light or dark as Windows' app setting says, without changing Windows control
+ * classes, accessibility, tab order, or the default-deny behavior of
+ * permission/account prompts.
  *
  * Only Gesher-owned chrome is styled. Android application windows, OS common
  * dialogs, and system high-contrast colors are left to their respective owners.
@@ -14,6 +16,8 @@
 #include <windows.h>
 #include <wchar.h>
 
+#include "gesher_tokens.h"
+
 /* The project defines NOGDI for AOSP code. Includers must undefine it before
  * <windows.h> (as gesher_launch.cc and the -UNOGDI credential targets do). */
 #ifdef NOGDI
@@ -22,6 +26,8 @@
 
 enum { GESHER_HOST_MESSAGE_TEXT = 1901, GESHER_HOST_MESSAGE_HEADING = 1902,
        GESHER_HOST_MESSAGE_ICON = 1903 };
+/* The brand_id of a dialog that has no brand line (an id no control has). */
+#define GESHER_HOST_NO_BRAND 0xffff
 /* Posted after a DPI change so a dialog can rebuild the fonts it owns once the
  * dialog manager has rescaled the dialog font. */
 #define GESHER_HOST_REFONT (WM_APP + 0x1e1)
@@ -30,7 +36,18 @@ typedef struct {
   HBRUSH surface;
   HBRUSH input;
   BOOL high_contrast;
+  BOOL dark;
+  /* The fonts of the dialog's own controls, by role (see GesherHostApplyFonts):
+   * body text, button labels and the small technical text. */
+  HFONT body;
+  HFONT button;
+  HFONT caption;
 } GesherHostTheme;
+
+/* A token role in the theme's mode: GESHER_HOST_ROLE(theme, INK) is
+ * GESHER_INK_DARK in dark mode and GESHER_INK_LIGHT otherwise. */
+#define GESHER_HOST_ROLE(theme, role) \
+  ((theme)->dark ? GESHER_##role##_DARK : GESHER_##role##_LIGHT)
 
 static inline BOOL GesherHostHighContrast(void) {
   HIGHCONTRASTW contrast;
@@ -40,17 +57,37 @@ static inline BOOL GesherHostHighContrast(void) {
       && (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
 }
 
-static inline COLORREF GesherHostTextColor(const GesherHostTheme* theme) {
-  return theme->high_contrast ? GetSysColor(COLOR_WINDOWTEXT) : RGB(16, 24, 40);
+/* Windows' "choose your default app mode" for the current user: dark when
+ * AppsUseLightTheme is 0. Without the value (or when it cannot be read) the
+ * dialogs are light, as the Control Center is. */
+static inline BOOL GesherHostAppsUseDark(void) {
+  typedef LONG (WINAPI *GetValueFn)(HKEY, LPCWSTR, LPCWSTR, DWORD, LPDWORD, PVOID, LPDWORD);
+  HMODULE module = LoadLibraryExW(L"advapi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (module == NULL) return FALSE;
+  GetValueFn get_value = (GetValueFn)(void*)GetProcAddress(module, "RegGetValueW");
+  DWORD light = 1, size = sizeof(light);
+  BOOL dark = get_value != NULL
+      && get_value(HKEY_CURRENT_USER,
+                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                   L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) == ERROR_SUCCESS
+      && light == 0;
+  FreeLibrary(module);
+  return dark;
 }
 
+static inline COLORREF GesherHostTextColor(const GesherHostTheme* theme) {
+  return theme->high_contrast ? GetSysColor(COLOR_WINDOWTEXT) : GESHER_HOST_ROLE(theme, INK);
+}
+
+/* The brand line and the focus ring: the brand color, which the tokens
+ * lighten in dark mode so it keeps its contrast. */
 static inline COLORREF GesherHostAccentColor(const GesherHostTheme* theme) {
-  return theme->high_contrast ? GetSysColor(COLOR_HOTLIGHT) : RGB(21, 112, 239);
+  return theme->high_contrast ? GetSysColor(COLOR_HOTLIGHT) : GESHER_HOST_ROLE(theme, BRAND);
 }
 
 /* DWM attributes are optional: Windows 10 and non-composited desktops retain
  * the normal title bar, and high-contrast overrides are never painted over. */
-static inline void GesherHostApplyCaption(HWND window) {
+static inline void GesherHostApplyCaptionFor(HWND window, BOOL dark) {
   if (GesherHostHighContrast()) return;
   HMODULE module = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (module == NULL) return;
@@ -58,8 +95,10 @@ static inline void GesherHostApplyCaption(HWND window) {
   SetAttribute set_attribute = (SetAttribute)GetProcAddress(module, "DwmSetWindowAttribute");
   if (set_attribute != NULL) {
     const DWORD corner = 2; /* DWMWCP_ROUND, Windows 11; ignored elsewhere. */
-    const COLORREF caption = RGB(255, 255, 255);
-    const COLORREF text = RGB(16, 24, 40);
+    const DWORD immersive_dark = dark ? 1 : 0;
+    const COLORREF caption = dark ? GESHER_SURFACE_RAISED_DARK : GESHER_SURFACE_RAISED_LIGHT;
+    const COLORREF text = dark ? GESHER_INK_DARK : GESHER_INK_LIGHT;
+    set_attribute(window, 20, &immersive_dark, sizeof(immersive_dark)); /* DWMWA_USE_IMMERSIVE_DARK_MODE */
     set_attribute(window, 33, &corner, sizeof(corner)); /* DWMWA_WINDOW_CORNER_PREFERENCE */
     set_attribute(window, 35, &caption, sizeof(caption)); /* DWMWA_CAPTION_COLOR */
     set_attribute(window, 36, &text, sizeof(text)); /* DWMWA_TEXT_COLOR */
@@ -67,18 +106,39 @@ static inline void GesherHostApplyCaption(HWND window) {
   FreeLibrary(module);
 }
 
-static inline void GesherHostThemeInit(GesherHostTheme* theme, HWND window) {
-  theme->high_contrast = GesherHostHighContrast();
-  theme->surface = theme->high_contrast ? NULL : CreateSolidBrush(RGB(255, 255, 255));
-  theme->input = theme->high_contrast ? NULL : CreateSolidBrush(RGB(249, 250, 251));
-  GesherHostApplyCaption(window);
+/* The caption of a host window that has no theme of its own (the launcher's
+ * splash fallback): the mode Windows says. */
+static inline void GesherHostApplyCaption(HWND window) {
+  GesherHostApplyCaptionFor(window, GesherHostAppsUseDark());
 }
 
-static inline void GesherHostThemeDispose(GesherHostTheme* theme) {
+static inline void GesherHostThemeInit(GesherHostTheme* theme, HWND window) {
+  theme->high_contrast = GesherHostHighContrast();
+  theme->dark = !theme->high_contrast && GesherHostAppsUseDark();
+  /* The dialog is a raised surface; read-only boxes sit on the window surface. */
+  theme->surface = theme->high_contrast ? NULL : CreateSolidBrush(GESHER_HOST_ROLE(theme, SURFACE_RAISED));
+  theme->input = theme->high_contrast ? NULL : CreateSolidBrush(GESHER_HOST_ROLE(theme, SURFACE));
+  GesherHostApplyCaptionFor(window, theme->dark);
+}
+
+/* The brushes only: a light/dark or high-contrast switch rebuilds them while the
+ * dialog's controls keep using the body font. */
+static inline void GesherHostThemeReleaseBrushes(GesherHostTheme* theme) {
   if (theme->surface != NULL) DeleteObject(theme->surface);
   if (theme->input != NULL) DeleteObject(theme->input);
   theme->surface = NULL;
   theme->input = NULL;
+}
+
+/* Everything the theme owns, when the dialog is destroyed. */
+static inline void GesherHostThemeDispose(GesherHostTheme* theme) {
+  GesherHostThemeReleaseBrushes(theme);
+  if (theme->body != NULL) DeleteObject(theme->body);
+  if (theme->button != NULL) DeleteObject(theme->button);
+  if (theme->caption != NULL) DeleteObject(theme->caption);
+  theme->body = NULL;
+  theme->button = NULL;
+  theme->caption = NULL;
 }
 
 static inline HBRUSH GesherHostSurface(const GesherHostTheme* theme) {
@@ -89,25 +149,216 @@ static inline HBRUSH GesherHostInput(const GesherHostTheme* theme) {
   return theme->input != NULL ? theme->input : GetSysColorBrush(COLOR_WINDOW);
 }
 
-/* A scaled/weighted copy of the dialog's current font; the caller owns it. */
-static inline HFONT GesherHostFont(HWND dialog, int scale, LONG weight) {
+/* The path of a file that sits beside the module holding this code (the
+ * installer puts ui-fonts and gesher.ico beside gesher-launch.exe and
+ * libgesher_account_crypto.so). Each module compiles its own copy of this
+ * static function, so its address names that module. */
+static inline BOOL GesherHostBesidePath(const WCHAR* relative, WCHAR* path, SIZE_T capacity) {
+  HMODULE module = NULL;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                          | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          (LPCWSTR)(UINT_PTR)&GesherHostBesidePath, &module)) return FALSE;
+  DWORD length = GetModuleFileNameW(module, path, (DWORD)capacity);
+  if (length == 0 || length >= capacity) return FALSE;
+  WCHAR* name = path;
+  for (WCHAR* at = path; *at; ++at) if (*at == L'\\' || *at == L'/') name = at + 1;
+  SIZE_T room = capacity - (SIZE_T)(name - path);
+  if (wcslen(relative) + 1 > room) return FALSE;
+  lstrcpyW(name, relative);
+  return TRUE;
+}
+
+/* One font file into this process's private fonts, from memory: the file is read and
+ * closed at once, so an installer update can still replace it while this long-lived
+ * process (the Gesher device hosts these dialogs) runs. */
+static inline BOOL GesherHostAddFontFile(const WCHAR* path) {
+  HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == INVALID_HANDLE_VALUE) return FALSE;
+  LARGE_INTEGER size;
+  BOOL ok = GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= 4 * 1024 * 1024;
+  void* data = ok ? HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size.QuadPart) : NULL;
+  DWORD read = 0;
+  ok = data != NULL && ReadFile(file, data, (DWORD)size.QuadPart, &read, NULL)
+      && read == (DWORD)size.QuadPart;
+  CloseHandle(file);
+  DWORD fonts = 0;
+  /* GDI copies the data: the buffer is not needed after the call. */
+  if (ok) ok = AddFontMemResourceEx(data, read, NULL, &fonts) != NULL && fonts > 0;
+  if (data != NULL) HeapFree(GetProcessHeap(), 0, data);
+  return ok;
+}
+
+/* The Control Center's fonts (David Libre and IBM Plex Sans Hebrew, from ui-fonts),
+ * loaded for this process only. All or nothing: when any file is missing the dialogs
+ * keep Segoe UI, as before. Safe to call from several threads; the first one loads. */
+static inline BOOL GesherHostLoadFonts(void) {
+  static volatile LONG state = 0; /* 0 untried, 1 loading, 2 loaded, 3 unavailable */
+  for (;;) {
+    LONG seen = InterlockedCompareExchange(&state, 1, 0);
+    if (seen == 2) return TRUE;
+    if (seen == 3) return FALSE;
+    if (seen == 0) break;
+    Sleep(1);
+  }
+  static const WCHAR* const files[] = GESHER_FONT_FILES;
+  BOOL ok = TRUE;
+  for (SIZE_T i = 0; i < sizeof(files) / sizeof(files[0]) && ok; ++i) {
+    WCHAR relative[64], path[MAX_PATH + 64];
+    if (lstrlenW(files[i]) + 10 >= 64) { ok = FALSE; break; }
+    lstrcpyW(relative, L"ui-fonts\\");
+    lstrcatW(relative, files[i]);
+    ok = GesherHostBesidePath(relative, path, MAX_PATH + 64) && GesherHostAddFontFile(path);
+  }
+  InterlockedExchange(&state, ok ? 2 : 3);
+  return ok;
+}
+
+/* The window's own DPI (per-monitor aware hosts), else the DC's system DPI. */
+static inline int GesherHostDpi(HWND window, HDC dc);
+static inline BOOL GesherHostIsClass(HWND window, const WCHAR* klass);
+
+/* A font of the type scale (gesher_tokens.h): a size in pixels at 96 DPI, a weight
+ * and whether it is the display face. The caller owns it. Without the loaded files
+ * it is Segoe UI at the size the dialogs always had. */
+static inline HFONT GesherHostTokenFont(HWND window, int size_px, int weight, BOOL display) {
   LOGFONTW font;
   ZeroMemory(&font, sizeof(font));
-  HFONT original = (HFONT)SendMessageW(dialog, WM_GETFONT, 0, 0);
-  if (original == NULL || GetObjectW(original, sizeof(font), &font) == 0) return NULL;
-  font.lfHeight = MulDiv(font.lfHeight, scale, 100);
-  font.lfWeight = weight;
+  HDC dc = GetDC(window);
+  int dpi = GesherHostDpi(window, dc);
+  if (dc != NULL) ReleaseDC(window, dc);
+  const WCHAR* family;
+  BOOL bold;
+  if (GesherHostLoadFonts()) {
+    if (display) {
+      if (weight >= 700) { family = GESHER_FONT_DISPLAY_700_GDI_FAMILY; bold = GESHER_FONT_DISPLAY_700_GDI_BOLD; }
+      else if (weight >= 500) { family = GESHER_FONT_DISPLAY_500_GDI_FAMILY; bold = GESHER_FONT_DISPLAY_500_GDI_BOLD; }
+      else { family = GESHER_FONT_DISPLAY_400_GDI_FAMILY; bold = GESHER_FONT_DISPLAY_400_GDI_BOLD; }
+    } else if (weight >= 700) { family = GESHER_FONT_UI_700_GDI_FAMILY; bold = GESHER_FONT_UI_700_GDI_BOLD; }
+    else if (weight >= 600) { family = GESHER_FONT_UI_600_GDI_FAMILY; bold = GESHER_FONT_UI_600_GDI_BOLD; }
+    else if (weight >= 500) { family = GESHER_FONT_UI_500_GDI_FAMILY; bold = GESHER_FONT_UI_500_GDI_BOLD; }
+    else { family = GESHER_FONT_UI_400_GDI_FAMILY; bold = GESHER_FONT_UI_400_GDI_BOLD; }
+    font.lfWeight = bold ? FW_BOLD : FW_NORMAL;
+  } else {
+    family = GESHER_FONT_FALLBACK;
+    font.lfWeight = weight >= 700 ? FW_BOLD : weight >= 600 ? FW_SEMIBOLD : weight >= 500 ? FW_MEDIUM : FW_NORMAL;
+    if (size_px == GESHER_TYPE_BODY_SIZE) size_px = 12; /* the dialogs' 9 pt Segoe UI */
+  }
+  lstrcpynW(font.lfFaceName, family, LF_FACESIZE);
+  font.lfHeight = -MulDiv(size_px, dpi, 96);
+  font.lfCharSet = DEFAULT_CHARSET;
+  font.lfQuality = CLEARTYPE_QUALITY;
   return CreateFontIndirectW(&font);
 }
 
-/* Replace an owned control font (initially or after a DPI change). */
+/* An owned font for one control, by role. Callers pass the size they have always
+ * passed (percent of the dialog font): 140 and up is the dialog's heading (the type
+ * scale's section size), 120 to 139 a compact heading that may wrap to two lines,
+ * below that the brand line. All David Libre; the body is IBM Plex Sans Hebrew. */
 static inline void GesherHostSetFont(HWND control, HFONT* owned, int scale, LONG weight) {
+  (void)weight;
   if (control == NULL) return;
-  HFONT font = GesherHostFont(GetParent(control), scale, weight);
+  HFONT font = scale >= 140 ? GesherHostTokenFont(control, GESHER_TYPE_SECTION_SIZE, 500, TRUE)
+             : scale >= 120 ? GesherHostTokenFont(control, 18, 500, TRUE)
+                            : GesherHostTokenFont(control, 15, 700, TRUE);
   if (font == NULL) return;
   SendMessageW(control, WM_SETFONT, (WPARAM)font, TRUE);
   if (*owned != NULL) DeleteObject(*owned);
   *owned = font;
+}
+
+typedef struct {
+  HFONT body, button, caption;            /* the new fonts */
+  HFONT old_body, old_button, old_caption; /* the ones they replace */
+  HFONT dialog;                            /* the dialog's own font */
+} GesherHostFontCall;
+
+static inline BOOL CALLBACK GesherHostApplyBodyFont(HWND control, LPARAM lparam) {
+  GesherHostFontCall* call = (GesherHostFontCall*)lparam;
+  HFONT current = (HFONT)SendMessageW(control, WM_GETFONT, 0, 0);
+  if (current != NULL && current != call->dialog && current != call->old_body
+      && current != call->old_button && current != call->old_caption)
+    return TRUE; /* the heading and the brand line own theirs */
+  if (current == call->old_caption) {
+    SendMessageW(control, WM_SETFONT, (WPARAM)call->caption, TRUE);
+    return TRUE;
+  }
+  /* Owner-drawn buttons are the dialogs' action buttons: their labels are one
+   * weight heavier than the body, so they read on both the brand and the surface. */
+  BOOL action = GesherHostIsClass(control, L"Button")
+      && (GetWindowLongW(control, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW;
+  SendMessageW(control, WM_SETFONT, (WPARAM)(action ? call->button : call->body), TRUE);
+  return TRUE;
+}
+
+/* The fonts of the type scale for the dialog's controls: body text in the body size,
+ * button labels one weight heavier, and the small technical text (see
+ * GesherHostUseCaption) in the caption size. Call after the dialog's controls are
+ * created, and again on GESHER_HOST_REFONT before the owned heading fonts. */
+static inline void GesherHostApplyFonts(HWND dialog, GesherHostTheme* theme) {
+  GesherHostFontCall call = {
+    GesherHostTokenFont(dialog, GESHER_TYPE_BODY_SIZE, GESHER_TYPE_BODY_WEIGHT, FALSE),
+    GesherHostTokenFont(dialog, GESHER_TYPE_BODY_SIZE, 500, FALSE),
+    GesherHostTokenFont(dialog, GESHER_TYPE_CAPTION_SIZE, GESHER_TYPE_CAPTION_WEIGHT, FALSE),
+    theme->body, theme->button, theme->caption,
+    (HFONT)SendMessageW(dialog, WM_GETFONT, 0, 0)};
+  if (call.body == NULL || call.button == NULL || call.caption == NULL) {
+    if (call.body != NULL) DeleteObject(call.body);
+    if (call.button != NULL) DeleteObject(call.button);
+    if (call.caption != NULL) DeleteObject(call.caption);
+    return;
+  }
+  EnumChildWindows(dialog, GesherHostApplyBodyFont, (LPARAM)&call);
+  if (theme->body != NULL) DeleteObject(theme->body);
+  if (theme->button != NULL) DeleteObject(theme->button);
+  if (theme->caption != NULL) DeleteObject(theme->caption);
+  theme->body = call.body;
+  theme->button = call.button;
+  theme->caption = call.caption;
+}
+
+/* A control whose text is technical (permission identifiers, package names in
+ * a list) in the caption size, so a long identifier fits its box. */
+static inline void GesherHostUseCaption(HWND control, const GesherHostTheme* theme) {
+  if (control != NULL && theme->caption != NULL)
+    SendMessageW(control, WM_SETFONT, (WPARAM)theme->caption, TRUE);
+}
+
+/* The common controls of a dark dialog take their dark visual styles, so that scroll
+ * bars, drop-downs and check boxes are not light slabs on a dark surface. Best
+ * effort: without the style the control keeps its normal look. */
+static inline BOOL CALLBACK GesherHostThemeOneControl(HWND control, LPARAM lparam) {
+  typedef HRESULT (WINAPI *SetThemeFn)(HWND, LPCWSTR, LPCWSTR);
+  SetThemeFn set_theme = (SetThemeFn)(void*)lparam;
+  WCHAR name[32];
+  if (!GetClassNameW(control, name, 32)) return TRUE;
+  const WCHAR* style = NULL;
+  if (lstrcmpiW(name, L"ComboBox") == 0) style = L"DarkMode_CFD";
+  else if (lstrcmpiW(name, L"Edit") == 0 || lstrcmpiW(name, L"ListBox") == 0
+           || lstrcmpiW(name, L"Button") == 0) style = L"DarkMode_Explorer";
+  if (style != NULL
+      && (lstrcmpiW(name, L"Button") != 0
+          || (GetWindowLongW(control, GWL_STYLE) & BS_TYPEMASK) != BS_OWNERDRAW))
+    set_theme(control, style, NULL);
+  return TRUE;
+}
+
+static inline void GesherHostThemeControls(HWND dialog, const GesherHostTheme* theme) {
+  typedef HRESULT (WINAPI *SetThemeFn)(HWND, LPCWSTR, LPCWSTR);
+  if (theme->high_contrast) return;
+  HMODULE module = LoadLibraryExW(L"uxtheme.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (module == NULL) return;
+  SetThemeFn set_theme = (SetThemeFn)(void*)GetProcAddress(module, "SetWindowTheme");
+  if (set_theme != NULL) {
+    if (theme->dark) {
+      EnumChildWindows(dialog, GesherHostThemeOneControl, (LPARAM)set_theme);
+    } else {
+      /* Back to the normal styles after a switch from dark. */
+      for (HWND child = GetWindow(dialog, GW_CHILD); child != NULL; child = GetWindow(child, GW_HWNDNEXT))
+        set_theme(child, NULL, NULL);
+    }
+  }
+  FreeLibrary(module);
 }
 
 /* The window's own DPI (per-monitor aware hosts), else the DC's system DPI. */
@@ -144,13 +395,14 @@ static inline void GesherHostDrawButton(const DRAWITEMSTRUCT* item,
     ink = GetSysColor(disabled ? COLOR_GRAYTEXT
                              : primary ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT);
   } else {
-    fill = disabled ? RGB(242, 244, 247)
-        : primary ? (pressed ? RGB(23, 92, 211) : RGB(21, 112, 239))
-                  : (pressed ? RGB(242, 244, 247) : RGB(255, 255, 255));
+    fill = disabled ? GESHER_HOST_ROLE(theme, FILL_DISABLED)
+        : primary ? (pressed ? GESHER_HOST_ROLE(theme, BRAND_PRESSED) : GESHER_HOST_ROLE(theme, BRAND))
+                  : (pressed ? GESHER_HOST_ROLE(theme, SURFACE_HOVER) : GESHER_HOST_ROLE(theme, SURFACE_RAISED));
     border = primary && !disabled ? fill
-        : focused && !disabled ? GesherHostAccentColor(theme) : RGB(208, 213, 221);
-    ink = disabled ? RGB(152, 162, 179)
-        : primary ? RGB(255, 255, 255) : RGB(52, 64, 84);
+        : disabled ? GESHER_HOST_ROLE(theme, LINE)
+        : focused ? GESHER_HOST_ROLE(theme, FOCUS) : GESHER_HOST_ROLE(theme, LINE_STRONG);
+    ink = disabled ? GESHER_HOST_ROLE(theme, INK_DISABLED)
+        : primary ? GESHER_HOST_ROLE(theme, ON_BRAND) : GESHER_HOST_ROLE(theme, INK);
   }
   /* Paint the corners outside the rounded shape with the dialog surface. */
   FillRect(item->hDC, &item->rcItem, GesherHostSurface(theme));
@@ -161,7 +413,7 @@ static inline void GesherHostDrawButton(const DRAWITEMSTRUCT* item,
     HGDIOBJ old_brush = SelectObject(item->hDC, brush);
     HGDIOBJ old_pen = SelectObject(item->hDC, pen);
     RECT bounds = item->rcItem;
-    int radius = MulDiv(12, dpi, 96);
+    int radius = MulDiv(2 * GESHER_RADIUS_BUTTON, dpi, 96);
     RoundRect(item->hDC, bounds.left, bounds.top, bounds.right, bounds.bottom, radius, radius);
     SelectObject(item->hDC, old_brush);
     SelectObject(item->hDC, old_pen);
@@ -209,10 +461,13 @@ static inline INT_PTR GesherHostThemeEvent(HWND dialog, GesherHostTheme* theme,
     return FALSE; /* Let the dialog manager rescale the dialog and its layout. */
   }
   if (message == WM_SYSCOLORCHANGE
-      || (message == WM_SETTINGCHANGE && wparam == SPI_SETHIGHCONTRAST)) {
-    /* Follow a high-contrast switch while the dialog is open. */
-    GesherHostThemeDispose(theme);
+      || (message == WM_SETTINGCHANGE && wparam == SPI_SETHIGHCONTRAST)
+      || (message == WM_SETTINGCHANGE && lparam != 0
+          && lstrcmpW((LPCWSTR)lparam, L"ImmersiveColorSet") == 0)) {
+    /* Follow a high-contrast or light/dark switch while the dialog is open. */
+    GesherHostThemeReleaseBrushes(theme);
     GesherHostThemeInit(theme, dialog);
+    GesherHostThemeControls(dialog, theme);
     InvalidateRect(dialog, NULL, TRUE);
     return FALSE;
   }
@@ -227,7 +482,7 @@ static inline INT_PTR GesherHostThemeEvent(HWND dialog, GesherHostTheme* theme,
         && GetDlgCtrlID((HWND)lparam) == brand_id
         ? GesherHostAccentColor(theme) : GesherHostTextColor(theme));
     SetBkColor(dc, theme->high_contrast ? GetSysColor(COLOR_WINDOW)
-               : input ? RGB(249, 250, 251) : RGB(255, 255, 255));
+               : input ? GESHER_HOST_ROLE(theme, SURFACE) : GESHER_HOST_ROLE(theme, SURFACE_RAISED));
     return (INT_PTR)(input ? GesherHostInput(theme) : GesherHostSurface(theme));
   }
   if (message == WM_DRAWITEM && lparam != 0) {
@@ -383,11 +638,12 @@ static inline INT_PTR CALLBACK GesherHostPromptProc(HWND dialog, UINT message,
     DWORD align = state->rtl ? SS_RIGHT : SS_LEFT;
     WCHAR* copy = GesherHostEditCopy(state->message);
     if (copy == NULL) { EndDialog(dialog, IDCANCEL); return FALSE; }
-    HWND heading = GesherHostControl(dialog, reading, L"STATIC", state->title,
-        align, GESHER_HOST_MESSAGE_HEADING, 16, 14, 300, 24);
+    /* The body font first: the message is measured with the font it is shown in. */
+    GesherHostApplyFonts(dialog, &state->theme);
     /* Text that fits is ordinary dialog text, which screen readers announce
      * with the dialog like a message box; longer text gets a scrolling,
-     * selectable read-only box instead of overflowing. */
+     * selectable read-only box instead of overflowing. A short message gets a
+     * dialog that is only as tall as it needs, up to the 124-unit box. */
     /* Like MessageBox, an error/question icon leads the message (on the right
      * for right-to-left text) and the message takes the remaining width. */
     BOOL has_icon = GesherHostIconResource(state->icon) != NULL;
@@ -397,41 +653,68 @@ static inline INT_PTR CALLBACK GesherHostPromptProc(HWND dialog, UINT message,
         ? GesherHostControl(dialog, 0, L"STATIC", L"", SS_ICON | SS_CENTERIMAGE,
             GESHER_HOST_MESSAGE_ICON, state->rtl ? 296 : 16, 44, 20, 20) : NULL;
     RECT area = {text_x, 44, text_x + text_width, 168};
+    RECT unit = {0, 0, 0, 8};
     BOOL fits = FALSE;
-    HDC dc = MapDialogRect(dialog, &area) ? GetDC(dialog) : NULL;
+    int text_units = 124;
+    HDC dc = MapDialogRect(dialog, &area) && MapDialogRect(dialog, &unit) ? GetDC(dialog) : NULL;
     if (dc != NULL) {
-      HGDIOBJ old_font = SelectObject(dc, (HFONT)SendMessageW(dialog, WM_GETFONT, 0, 0));
+      HFONT measure = state->theme.body != NULL ? state->theme.body : (HFONT)SendMessageW(dialog, WM_GETFONT, 0, 0);
+      HGDIOBJ old_font = SelectObject(dc, measure);
       RECT need = {0, 0, area.right - area.left, 0};
       DrawTextW(dc, copy, -1, &need, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL
                 | DT_NOPREFIX | (state->rtl ? DT_RTLREADING : 0));
       fits = need.right <= area.right - area.left && need.bottom <= area.bottom - area.top;
+      if (fits && unit.bottom > 0) {
+        /* Pixels to dialog units (8 vertical units are unit.bottom pixels), rounded up. */
+        text_units = (need.bottom * 8 + unit.bottom - 1) / unit.bottom + 4;
+        if (text_units < 16) text_units = 16;
+        if (text_units > 124) text_units = 124;
+      }
       SelectObject(dc, old_font);
       ReleaseDC(dialog, dc);
     }
+    const int buttons_top = 44 + text_units + 14;
+    HWND heading = GesherHostControl(dialog, reading, L"STATIC", state->title,
+        align, GESHER_HOST_MESSAGE_HEADING, 16, 14, 300, 24);
     HWND details = fits
         ? GesherHostControl(dialog, reading, L"STATIC", copy,
             align | SS_NOPREFIX | SS_EDITCONTROL, GESHER_HOST_MESSAGE_TEXT,
-            text_x, 44, text_width, 124)
+            text_x, 44, text_width, text_units)
         : GesherHostControl(dialog, reading, L"EDIT", copy,
             ES_READONLY | ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER
             | WS_TABSTOP | (state->rtl ? ES_RIGHT : ES_LEFT),
-            GESHER_HOST_MESSAGE_TEXT, text_x, 44, text_width, 124);
+            GESHER_HOST_MESSAGE_TEXT, text_x, 44, text_width, text_units);
     SecureZeroMemory(copy, (wcslen(copy) + 1) * sizeof(WCHAR));
     HeapFree(GetProcessHeap(), 0, copy);
     /* Create Deny first so Tab order follows the on-screen order. */
     HWND deny = state->negative != NULL
         ? GesherHostControl(dialog, 0, L"BUTTON", state->negative,
-            WS_TABSTOP | BS_OWNERDRAW, IDCANCEL, 134, 182, 86, 24) : NULL;
+            WS_TABSTOP | BS_OWNERDRAW, IDCANCEL, 134, buttons_top, 86, 24) : NULL;
     HWND accept = GesherHostControl(dialog, 0, L"BUTTON", state->positive,
-        WS_TABSTOP | BS_OWNERDRAW, state->negative ? IDYES : IDOK, 230, 182, 86, 24);
+        WS_TABSTOP | BS_OWNERDRAW, state->negative ? IDYES : IDOK, 230, buttons_top, 86, 24);
     /* The icon is decorative: a notice is still shown if only it fails. */
     (void)icon;
     if (!heading || !details || !accept || (state->negative && !deny)) {
       EndDialog(dialog, IDCANCEL);
       return FALSE;
     }
+    GesherHostApplyFonts(dialog, &state->theme);
     GesherHostSetFont(heading, &state->heading_font, 145, FW_SEMIBOLD);
     GesherHostSetIcon(dialog, state);
+    GesherHostThemeControls(dialog, &state->theme);
+    {
+      /* Fit the window to the content, keeping its center. */
+      RECT client = {0, 0, 332, buttons_top + 24 + 14};
+      RECT now_window, now_client;
+      if (MapDialogRect(dialog, &client) && GetWindowRect(dialog, &now_window)
+          && GetClientRect(dialog, &now_client)) {
+        int frame_height = (now_window.bottom - now_window.top) - (now_client.bottom - now_client.top);
+        int height = client.bottom + frame_height;
+        int center = now_window.top + (now_window.bottom - now_window.top) / 2;
+        SetWindowPos(dialog, NULL, now_window.left, center - height / 2,
+                     now_window.right - now_window.left, height, SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+    }
     SendMessageW(dialog, DM_SETDEFID, deny ? IDCANCEL : IDOK, 0);
     GesherHostSetIcons(dialog, &state->icons);
     // A host prompt may originate on a background system-server thread. Request
@@ -458,6 +741,7 @@ static inline INT_PTR CALLBACK GesherHostPromptProc(HWND dialog, UINT message,
     return TRUE;
   }
   if (message == GESHER_HOST_REFONT) {
+    GesherHostApplyFonts(dialog, &state->theme);
     GesherHostSetFont(GetDlgItem(dialog, GESHER_HOST_MESSAGE_HEADING),
                       &state->heading_font, 145, FW_SEMIBOLD);
     GesherHostSetIcon(dialog, state);
