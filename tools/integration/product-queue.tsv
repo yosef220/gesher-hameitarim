@@ -1,6 +1,8 @@
 # תור ענף המוצר: PRs שעוד לא אושרו ב-upstream, לפי סדר המיזוג.
 # נבנה עם tools/integration/build_product.py, והשיטה מתועדת ב-docs/he/07-upstream-sync.md.
 # עמודות מופרדות בטאב: מזהה, מקור (remote:ref), ‏SHA נעוץ, ‏PRs ב-upstream, גל, תיאור
+# refresh-wave6 (30.11): רענון המועמד מול main אחרי שגל 6 נכנס אליו (37ac029da). 27 מתוך 54 הפריטים התנגשו מול main החדש, כמעט כולם באותן ארבע נקודות (Services.java, 50-services.ps1, Http2Transport.java, test-selected-policy.py). הענף ממזג את main למועמד 19edaa3ff ופותר אותן פעם אחת, והוא ראשון בתור: כל פריט אחריו כבר נמצא בהיסטוריה שלו, ולכן נכנס כ'כבר בבסיס'. הכרעה אחת שדורשת תשומת לב: Brotli קיים פעמיים, ב-#341 (שיצא ב-1.1.0 עד 1.2.2) וב-פריט 19 של גל 6. נשאר #341, והמפענח של גל 6 הוסר מהענף הזה ונשאר ב-main. פירוט בהודעת הקומיט ובתיעוד.
+refresh-wave6	origin:refs/heads/topic/refresh-wave6	6fe3045102a11708569c2d0bd02569b8bf8ae08c	-	רענון	רענון מול main אחרי גל 6: ארבע נקודות התנגשות נפתרו פעם אחת (ו-Brotli של #341 נשאר)
 pr-464	origin:refs/heads/topic/pr-464	2938007b47dd7a5d52a222bf285832834d63aa23	464	1	לא לדווח על Play services, חשבון Google או טוקן דחיפה שלא קיימים (issue #335)
 pr-491	upstream:refs/pull/491/head	d38b9ee9e8a6443800ed7ac2d7eb9ec2670aff06	491	1	דיאלוג מידע על האפליקציה במקום בקשת הסרה (issue #472)
 lev-app-compat	origin:refs/heads/topic/lev-app-compat	2c0f496ceef606e222172a546fca25e4fe0df95d	454,455,493	1	הענף fix/app-compat של Lev-Good ‏(v0.2.0-lev3): ‏SOCKS5, נתיבי profman, ספקי תוכן מתנגשים, mkfifo ורישום התקנה
