@@ -40,6 +40,27 @@ public class UiMessagesTest {
         equal(true, heNoAbi.contains("armeabi-v7a"));
         equal(true, heNoAbi.contains("arm64-v8a"));
         equal(true, heNoAbi.contains("\u202aמוביט.apk\u202c"));
+        // ההודעה אומרת מה אפשר לעשות, בעברית פשוטה, ולא מניחה כמה ביטים יש ל-ABI: גם
+        // riscv64 ו-mips64 מגיעים לכאן (LauncherFailureTest), ולכן אין "32 ביט" בטקסט.
+        equal(true, heNoAbi.contains("מה אפשר לעשות"));
+        equal(true, heNoAbi.contains("אפליקציה"));
+        equal(false, heNoAbi.contains("יישום"));
+        equal(false, heNoAbi.contains("Native"));
+        String heNoAbiDetails = UiMessages.text("install_no_matching_abis_details", "he", "פירוט");
+        equal(true, heNoAbiDetails.contains("מה אפשר לעשות"));
+        equal(true, heNoAbiDetails.contains("arm64-v8a"));
+        equal(true, heNoAbiDetails.contains("x86_64"));
+        equal(true, heNoAbiDetails.contains("פירוט"));
+        // ארגומנטים ניטרליים: שם קובץ כמו "מוביט.apk" מכיל בעצמו את הרצף "ביט".
+        for (String text : new String[] {
+                UiMessages.text("install_no_matching_abis", "en", "app.apk", "armeabi-v7a"),
+                UiMessages.text("install_no_matching_abis", "he", "app.apk", "armeabi-v7a"),
+                UiMessages.text("install_no_matching_abis_details", "he", "detail"),
+                UiMessages.text("install_no_matching_abis_details", "en", "detail")}) {
+            equal(false, text.contains("32"));
+            equal(false, text.toLowerCase().contains("bit"));
+            equal(false, text.contains("ביט"));
+        }
         try {
             UiMessages.text("unknown", "en");
             throw new AssertionError("Unknown keys must fail");
