@@ -1,14 +1,15 @@
 diff --git a/compat/bionic/stdio_bionic.cc b/compat/bionic/stdio_bionic.cc
-index 3848a9a1..59cc73e4 100644
+index 10ce0edbc..3753e6f9d 100644
 --- a/compat/bionic/stdio_bionic.cc
 +++ b/compat/bionic/stdio_bionic.cc
-@@ -713,26 +713,10 @@ int BIONIC_SYSV Fsetpos(void* f, const int64_t* pos) { return SeekDiscardingPush
+@@ -570,27 +570,11 @@ int BIONIC_SYSV Fsetpos(void* f, const int64_t* pos) { return static_cast<int>(g
  // getline/getdelim: *line grows with the CRT's realloc, which the .so's
  // free (the shim's) accepts.
  int64_t BIONIC_SYSV Getdelim(char** line, size_t* n, int delim, void* f) {
 -  if (line == nullptr || n == nullptr) return errno = kEINVAL, -1;
    FILE* fp = F(f);
    StreamLock lock(fp);
+   if (!lock) return -1;
 -  if (Orient(fp, -1) == 0) return -1;
 -  size_t len = 0;
 -  int c;
@@ -31,7 +32,7 @@ index 3848a9a1..59cc73e4 100644
  }
  int64_t BIONIC_SYSV Getline(char** line, size_t* n, void* f) { return Getdelim(line, n, '\n', f); }
  
-@@ -892,18 +876,7 @@ char* BIONIC_SYSV FgetsUnlocked(char* s, int n, void* f) {
+@@ -753,18 +737,7 @@ char* BIONIC_SYSV FgetsUnlocked(char* s, int n, void* f) {
    if (n <= 0) return errno = kEINVAL, nullptr;
    FILE* stream = F(f);
    if (Orient(stream, -1) == 0) return nullptr;
@@ -52,10 +53,10 @@ index 3848a9a1..59cc73e4 100644
  
  size_t BIONIC_SYSV Fread(void* buf, size_t size, size_t n, void* f) {
 diff --git a/compat/posix/include/gesher/stdio.h b/compat/posix/include/gesher/stdio.h
-index 163ac6cf..7b068e7e 100644
+index 2f1f0446b..058b904ff 100644
 --- a/compat/posix/include/gesher/stdio.h
 +++ b/compat/posix/include/gesher/stdio.h
-@@ -23,6 +23,8 @@ int TryLock(FILE* stream);
+@@ -33,6 +33,8 @@ int TryLock(FILE* stream);
  size_t Read(void* bytes, size_t size, size_t count, FILE* stream, bool unlocked = false);
  size_t Write(const void* bytes, size_t size, size_t count, FILE* stream, bool unlocked = false);
  char* ReadLine(char* bytes, int count, FILE* stream, bool unlocked = false);
@@ -65,10 +66,10 @@ index 163ac6cf..7b068e7e 100644
  int Put(int value, FILE* stream, bool unlocked = false);
  int Flush(FILE* stream, bool unlocked = false);
 diff --git a/compat/posix/src/misc.cc b/compat/posix/src/misc.cc
-index f185d98a..0120cd6c 100644
+index 5de4efc3a..39cc86a39 100644
 --- a/compat/posix/src/misc.cc
 +++ b/compat/posix/src/misc.cc
-@@ -233,35 +233,8 @@ char* hasmntopt(const struct mntent* mnt, const char* opt) {
+@@ -245,35 +245,8 @@ char* hasmntopt(const struct mntent* mnt, const char* opt) {
  
  // Reads up to and including `delim` into *lineptr, growing it with realloc.
  ssize_t getdelim(char** lineptr, size_t* n, int delim, FILE* stream) {
@@ -107,10 +108,10 @@ index f185d98a..0120cd6c 100644
  
  ssize_t getline(char** lineptr, size_t* n, FILE* stream) {
 diff --git a/compat/posix/src/stdio_output.cc b/compat/posix/src/stdio_output.cc
-index 1bbbc511..da507701 100644
+index 966a54384..9f9f9eda6 100644
 --- a/compat/posix/src/stdio_output.cc
 +++ b/compat/posix/src/stdio_output.cc
-@@ -292,17 +292,16 @@ char* LineLocal(char* bytes, int count, FILE* stream, bool unlocked) {
+@@ -300,17 +300,16 @@ char* LineLocal(char* bytes, int count, FILE* stream, bool unlocked) {
    if (count <= 0) std::abort();  // Bionic fgets rejects a nonpositive bound fatally.
    AccessStream state(stream, unlocked);
    if (!state) return nullptr;
@@ -137,8 +138,8 @@ index 1bbbc511..da507701 100644
  }
  int UngetLocal(int character, FILE* stream) {
    AccessStream state(stream, false);
-@@ -522,6 +521,12 @@ extern "C" __declspec(dllexport) const Api* gesher_stdio_output_owner_v1() {
-       PrintLocal, PrintWideLocal, ScanLocal, ScanWideLocal};
+@@ -544,6 +543,12 @@ extern "C" __declspec(dllexport) const Api* gesher_stdio_output_owner_v1() {
+       PrintLocal, PrintWideLocal, ScanLocal, ScanWideLocal, BionicMetadataLocal};
    return &api;
  }
 +// A separate versioned entry avoids extending the existing v1 owner table.
@@ -150,7 +151,7 @@ index 1bbbc511..da507701 100644
  namespace {
  // Register before ordinary application constructors register their destructors
  // or atexit callbacks. A lazy registration during the first fopen would flush
-@@ -556,6 +561,13 @@ size_t Write(const void* bytes, size_t size, size_t count, FILE* stream, bool un
+@@ -579,6 +584,13 @@ size_t Write(const void* bytes, size_t size, size_t count, FILE* stream, bool un
    return Owner()->write(bytes, size, count, stream, unlocked);
  }
  char* ReadLine(char* bytes, int count, FILE* stream, bool unlocked) { return Owner()->line(bytes, count, stream, unlocked); }
@@ -165,7 +166,7 @@ index 1bbbc511..da507701 100644
    unsigned char value;
    return Read(&value, 1, 1, stream, unlocked) == 1 ? value : EOF;
 diff --git a/compat/posix/src/stdio_stream_buffer.h b/compat/posix/src/stdio_stream_buffer.h
-index 1d28bef5..963a1cde 100644
+index 1d28bef50..963a1cde5 100644
 --- a/compat/posix/src/stdio_stream_buffer.h
 +++ b/compat/posix/src/stdio_stream_buffer.h
 @@ -10,9 +10,33 @@
