@@ -706,6 +706,8 @@ $automaticUpdateChecks = $window.FindName('AutomaticUpdateChecks')
 $automaticUpdateInstall = $window.FindName('AutomaticUpdateInstall')
 $cameraImagePickerFallback = $window.FindName('CameraImagePickerFallback')
 $webIntentFallback = $window.FindName('WebIntentFallback')
+$locationSection = $window.FindName('LocationSection')
+$btnLocationSettings = $window.FindName('BtnLocationSettings')
 $btnCheckUpdate = $window.FindName('BtnCheckUpdate')
 $btnInstallUpdate = $window.FindName('BtnInstallUpdate')
 $btnCancelUpdate = $window.FindName('BtnCancelUpdate')
@@ -921,6 +923,7 @@ function Refresh-Dashboard {
     Update-MicrogView (Get-MicrogStatus)
     if (Get-Command Update-CameraView -ErrorAction SilentlyContinue) { Update-CameraView }
     if (Get-Command Update-WebView -ErrorAction SilentlyContinue) { Update-WebView }
+    if (Get-Command Update-LocationHint -ErrorAction SilentlyContinue) { Update-LocationHint }
     $installed = Get-InstalledApps $appReadStamps
     Update-StoreView $installed
     Update-AppsView $installed $appReadStamps
@@ -2097,6 +2100,40 @@ function Set-PanelCameraImagePickerFallback([bool] $enabled) {
 
 $cameraImagePickerFallback.Add_Checked({ Set-PanelCameraImagePickerFallback $true })
 $cameraImagePickerFallback.Add_Unchecked({ Set-PanelCameraImagePickerFallback $false })
+
+# Windows' location setting, read from the consent store. Returns $true only when a key says Deny
+# (the machine-wide switch, the user's switch, or "desktop apps"); anything unreadable or missing
+# is "not known to be off", so the hint never claims something it did not see.
+function Test-WindowsLocationBlocked {
+    $base = 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+    $keys = @(
+        @{ Hive = 'HKLM'; Path = $base },
+        @{ Hive = 'HKCU'; Path = $base },
+        @{ Hive = 'HKCU'; Path = $base + '\NonPackaged' })
+    foreach ($key in $keys) {
+        try {
+            $value = (Get-ItemProperty -LiteralPath ($key.Hive + ':\' + $key.Path) -Name Value -ErrorAction Stop).Value
+            if ([string]$value -eq 'Deny') { return $true }
+        } catch { }
+    }
+    return $false
+}
+
+function Update-LocationHint {
+    if ($null -eq $locationSection) { return }
+    $blocked = $false
+    try { $blocked = [bool](Test-WindowsLocationBlocked) } catch { }
+    $locationSection.Visibility = if ($blocked) { 'Visible' } else { 'Collapsed' }
+}
+
+if ($null -ne $btnLocationSettings) {
+    $btnLocationSettings.Add_Click({
+        try { Start-Process -FilePath 'ms-settings:privacy-location' }
+        catch {
+            Show-ModernMessageDialog -Title (Get-GesherText 'cp_title') -Message (Get-GesherText 'cp_location_open_failed' @($_.Exception.Message)) -IsError $true
+        }
+    })
+}
 
 function Update-WebView {
     if ($null -eq $webIntentFallback) { return }

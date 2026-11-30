@@ -1228,6 +1228,22 @@
       "en": "Saving the setting failed: ⁨{0}⁩",
       "he": "שמירת ההגדרה נכשלה: ⁨{0}⁩"
     },
+    "cp_location_title": {
+      "en": "Location",
+      "he": "מיקום"
+    },
+    "cp_location_off_hint": {
+      "en": "Location is off in Windows, so apps that ask for it get no position. Meitar cannot turn it on for you. Turn it on in Windows settings, under Location, and make sure \"Let desktop apps access your location\" is on too.",
+      "he": "המיקום כבוי ב-Windows, ולכן אפליקציות שמבקשות אותו לא מקבלות מיקום. מיתר לא יכול להפעיל אותו במקומך. אפשר להפעיל אותו בהגדרות Windows, תחת מיקום, ולוודא שגם \"לאפשר לאפליקציות שולחן עבודה לגשת למיקום שלך\" פועל."
+    },
+    "cp_location_open_settings": {
+      "en": "Open Windows location settings",
+      "he": "פתיחת הגדרות המיקום של Windows"
+    },
+    "cp_location_open_failed": {
+      "en": "Windows location settings did not open: ⁨{0}⁩",
+      "he": "הגדרות המיקום של Windows לא נפתחו: ⁨{0}⁩"
+    },
     "cp_camera_title": {
       "en": "Camera",
       "he": "מצלמה"
