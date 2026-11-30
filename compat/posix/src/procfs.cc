@@ -541,6 +541,37 @@ std::string Maps() {
   return s;
 }
 
+// /proc/self/map_files: a link per mapped file region, named "<start>-<end>" in
+// lower-case hex without padding, to the path of the mapped file. Anonymous
+// regions and files without a Linux path have no entry (as on Linux, where
+// only file-backed mappings do).
+struct MapFileEntry {
+  std::string name;
+  std::string target;
+};
+
+std::vector<MapFileEntry> MapFiles() {
+  std::vector<MapFileEntry> entries;
+  system_linker::EnsureMapped();
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  auto* address = static_cast<char*>(si.lpMinimumApplicationAddress);
+  MEMORY_BASIC_INFORMATION info;
+  while (address < si.lpMaximumApplicationAddress &&
+         VirtualQuery(address, &info, sizeof(info)) == sizeof(info)) {
+    char* base = static_cast<char*>(info.BaseAddress);
+    address = base + info.RegionSize;
+    if (info.State == MEM_FREE) continue;
+    if (info.Type != MEM_IMAGE && info.Type != MEM_MAPPED) continue;
+    std::string target = MappedFile(base);
+    if (target.empty() || target[0] != '/') continue;
+    entries.push_back({Format("%llx-%llx", reinterpret_cast<unsigned long long>(base),
+                              reinterpret_cast<unsigned long long>(address)),
+                       target});
+  }
+  return entries;
+}
+
 std::string Meminfo() {
   MEMORYSTATUSEX status = {};
   status.dwLength = sizeof(status);
@@ -807,7 +838,7 @@ struct Node {
   std::string file;  // "cmdline", "status", ... ; "timezone"
   DWORD tid = 0;
   int fd = -1;
-  std::string link;  // "exe", "cwd", "fd"
+  std::string link;  // "exe", "cwd", "fd", "map_file" (its path is in `file`)
   std::vector<procfs::Entry> entries;  // directories: filled by Lookup(.., true)
 };
 
@@ -882,6 +913,7 @@ Node Lookup(const std::wstring& name, bool list) {
     if (list) {
       for (const char* f : kProcessFiles) Add(&n.entries, f, DT_REG);
       Add(&n.entries, "fd", DT_DIR);
+      Add(&n.entries, "map_files", DT_DIR);
       Add(&n.entries, "task", DT_DIR);
       Add(&n.entries, "exe", DT_LNK);
       Add(&n.entries, "cwd", DT_LNK);
@@ -908,11 +940,28 @@ Node Lookup(const std::wstring& name, bool list) {
       }
       return n;
     }
+    if (p[2] == "map_files") {
+      n.type = kDir;
+      if (list) {
+        for (const MapFileEntry& e : MapFiles()) Add(&n.entries, e.name, DT_LNK);
+      }
+      return n;
+    }
     if (p[2] == "task") {
       n.type = kDir;
       if (list) {
         for (DWORD tid : ThreadIds()) Add(&n.entries, std::to_string(tid), DT_DIR);
       }
+      return n;
+    }
+    return n;
+  }
+  if (p[2] == "map_files" && p.size() == 4) {
+    for (const MapFileEntry& e : MapFiles()) {
+      if (e.name != p[3]) continue;
+      n.type = kLink;
+      n.link = "map_file";
+      n.file = e.target;
       return n;
     }
     return n;
@@ -1024,6 +1073,10 @@ bool ReadLink(const std::wstring& name, std::string* target) {
       return true;
     }
     return FdTarget(n.fd, target);
+  }
+  if (n.link == "map_file") {
+    *target = n.file;
+    return true;
   }
   wchar_t buf[32768];
   DWORD length = n.link == "exe" ? GetModuleFileNameW(nullptr, buf, 32768)
