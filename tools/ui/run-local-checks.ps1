@@ -32,7 +32,7 @@ $shellChecks = @(
 $pythonChecks = @(
     'tools/tests/test_dialog_bidi.py', 'tools/tests/test_host_account_commands.py',
     'tools/tests/test_web_intent_fallback.py', 'tools/tests/test_bluetooth_le_audio.py',
-    'tools/tests/test_location_mode.py', 'tools/tests/test_panel_resize.py',
+    'tools/tests/test_location_mode.py', 'tools/tests/test_panel_resize.py', 'tools/tests/test_panel_location_hint.py',
     'tools/tests/test_portable_package.py'
 )
 
