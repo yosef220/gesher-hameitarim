@@ -161,24 +161,48 @@ static int TkWaitRuns(int runs) {
 // still see its wake, and every host call in the loop still return.
 static int g_tk_token, g_tk_pong_done;
 static long g_tk_pong_sum[2];
-enum { kTkRounds = 20000 };
+// מספר הסבבים שכל אחד משני החוטים ביצע בפועל, וסבב הסיום שחוט 0 קבע (-1: עוד לא נקבע).
+static long g_tk_pong_rounds[2];
+static int g_tk_last_round;
+// מספר הסבבים המינימלי, ומספר הרצות המינימלי של ה-handler שחייבות להתרחש בזמן
+// שהחוטים עדיין מחליפים את האסימון. מספר סבבים קבוע בלבד אינו מספיק: על רץ מהיר
+// החוטים מסיימים 20000 סבבים לפני שהשולח הספיק לשלוח אות ראשון, והבדיקה נכשלת
+// בלי שום אות שנשלח בזמן הריצה (נראה ב-CI: v1.0.0 ניסיון 3 וב-29.11). לכן חוט 0 ממשיך
+// עד שה-handler רץ kTkMinRuns פעמים, ופוסק אחרי kTkPongDeadlineS שניות בכל מקרה,
+// כדי שאות שלא מגיע ייכשל בבדיקה ולא יתלה אותה.
+enum { kTkRounds = 20000, kTkMinRuns = 20, kTkPongDeadlineS = 8 };
 static void* TkPong(void* arg) {
   const int me = (int)(intptr_t)arg;
   if (me == 1) __atomic_store_n(&g_tk_worker_tid, gettid(), __ATOMIC_RELEASE);
   const pid_t pid = getpid();
+  struct timespec start, now;
+  clock_gettime(CLOCK_MONOTONIC, &start);
   long sum = 0;
-  for (int round = 0; round < kTkRounds; ++round) {
+  int round = 0;
+  for (;; ++round) {
     int token;
     while ((token = __atomic_load_n(&g_tk_token, __ATOMIC_ACQUIRE)) % 2 != me) {
       syscall(SYS_futex, &g_tk_token, FUTEX_WAIT_PRIVATE, token, NULL, NULL, 0);
     }
     sum += getpid() == pid;  // a host call each round
+    if (me == 0 && round + 1 >= kTkRounds &&
+        __atomic_load_n(&g_tk_last_round, __ATOMIC_RELAXED) < 0) {
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      if (__atomic_load_n(&g_tk_runs, __ATOMIC_ACQUIRE) >= kTkMinRuns ||
+          now.tv_sec - start.tv_sec >= kTkPongDeadlineS) {
+        // נקבע לפני העברת האסימון, ולכן חוט 1 רואה אותו בתורו באותו סבב.
+        __atomic_store_n(&g_tk_last_round, round, __ATOMIC_RELEASE);
+      }
+    }
     __atomic_add_fetch(&g_tk_token, 1, __ATOMIC_RELEASE);
     syscall(SYS_futex, &g_tk_token, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+    const int last = __atomic_load_n(&g_tk_last_round, __ATOMIC_ACQUIRE);
+    if (last >= 0 && round >= last) break;
   }
   g_tk_pong_sum[me] = sum;
+  g_tk_pong_rounds[me] = round + 1;
   __atomic_add_fetch(&g_tk_pong_done, 1, __ATOMIC_RELEASE);
-  return (void*)(intptr_t)(sum == kTkRounds);
+  return (void*)(intptr_t)(sum == round + 1);
 }
 
 // A 2 s relative futex wait, with the time it took and its result.
@@ -395,17 +419,25 @@ static int BionicTgkillContracts(void) {
     g_tk_pong_done = 0;
     g_tk_worker_tid = 0;
     g_tk_pong_sum[0] = g_tk_pong_sum[1] = 0;
+    g_tk_pong_rounds[0] = g_tk_pong_rounds[1] = 0;
+    g_tk_last_round = -1;
+    // האיפוס לפני יצירת החוטים: חוט 0 קורא את g_tk_runs כדי להחליט מתי לסיים.
+    g_tk_runs = 0;
     if (pthread_create(&a, NULL, TkPong, (void*)0) == 0 &&
         pthread_create(&b, NULL, TkPong, (void*)1) == 0) {
       while (__atomic_load_n(&g_tk_worker_tid, __ATOMIC_ACQUIRE) == 0) usleep(1000);
       const pid_t target = g_tk_worker_tid;
-      g_tk_runs = 0;
       int sent = 0;
       for (int i = 0; i < 10000 && __atomic_load_n(&g_tk_pong_done, __ATOMIC_ACQUIRE) < 2; ++i) {
         if (tgkill(pid, target, SIGURG) == 0) ++sent;
         usleep(1000);
       }
       const int done = __atomic_load_n(&g_tk_pong_done, __ATOMIC_ACQUIRE);
+      // הנתונים מודפסים תמיד, כדי שכשל בלוג של CI יראה כמה אותות נשלחו וכמה פעמים רץ ה-handler.
+      printf("  tgkill: ping-pong: done=%d sent=%d handler runs=%d rounds=%ld/%ld last round=%d\n",
+             done, sent, __atomic_load_n(&g_tk_runs, __ATOMIC_ACQUIRE),
+             g_tk_pong_rounds[0], g_tk_pong_rounds[1],
+             __atomic_load_n(&g_tk_last_round, __ATOMIC_ACQUIRE));
       TkCheck("ping-pong through futex waits completes under a stream of signals",
               done == 2 && sent > 0);
       if (done == 2) {
@@ -414,7 +446,9 @@ static int BionicTgkillContracts(void) {
         pthread_join(a, &ok_a);
         pthread_join(b, &ok_b);
         TkCheck("every host call in the interrupted loops returned its result",
-                ok_a == (void*)1 && ok_b == (void*)1 && g_tk_pong_sum[1] == kTkRounds);
+                ok_a == (void*)1 && ok_b == (void*)1 &&
+                g_tk_pong_rounds[0] == g_tk_pong_rounds[1] &&
+                g_tk_pong_rounds[1] >= kTkRounds && g_tk_pong_sum[1] == g_tk_pong_rounds[1]);
         // Standard signals coalesce while pending: at most one run per send.
         TkCheck("the handlers ran on the signalled thread",
                 g_tk_runs > 0 && g_tk_runs <= sent && g_tk_tid == target);
