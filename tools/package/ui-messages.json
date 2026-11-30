@@ -257,12 +257,12 @@
       "he": "היישום ⁨{0}⁩ הוא קובץ בסיס חלקי (Split APK) שדורש גם את חלקי ההתקנה הנלווים (כגון ספריות מעבד או משאבי מסך).\n\nיש להתקין את החבילה המלאה (.xapk, .apks, .apkm או .apk+), או להציב את קובצי החלקים הנלווים (split_*.apk / config.*.apk) באותה תיקייה."
     },
     "install_no_matching_abis": {
-      "en": "The application {0} has native code only for {1}; Meitar runs x86_64 and arm64-v8a.\n\nUse the app's arm64-v8a, x86_64 or universal APK.",
-      "he": "היישום ‪{0}‬ כולל קוד מקומי (Native) עבור ‪{1}‬ בלבד; מיתר תומך ב־‪x86_64‬ וב־‪arm64-v8a‬.\n\nיש להשתמש בקובץ התקנה (APK) עבור ‪arm64-v8a‬, ‪x86_64‬ או בגרסה אוניברסלית."
+      "en": "The app in {0} is built only for {1} processors, and Meitar does not run such apps.\n\nWhat you can do: look for another APK of the same app marked arm64-v8a or x86_64 (or universal). There may not be one; if so, the app cannot be installed in Meitar.",
+      "he": "האפליקציה בקובץ ‪{0}‬ בנויה רק עבור מעבדים מסוג ‪{1}‬, ומיתר לא מריץ אפליקציות כאלה.\n\nמה אפשר לעשות: לחפש קובץ התקנה (APK) אחר של אותה אפליקציה, שמסומן ‪arm64-v8a‬ או ‪x86_64‬ (או אוניברסלי). ייתכן שאין קובץ כזה, ואז אי אפשר להתקין את האפליקציה במיתר."
     },
     "install_no_matching_abis_details": {
-      "en": "The application cannot be installed because its native code is not compatible with Meitar.\n\nDetails: ‪{0}‬",
-      "he": "אי אפשר להתקין את היישום משום שהקוד המקומי (Native) שלו אינו תואם למיתר.\n\nפרטים: ‪{0}‬"
+      "en": "The app is built for a processor type that Meitar does not run.\n\nWhat you can do: look for another APK of the same app marked arm64-v8a or x86_64 (or universal). There may not be one; if so, the app cannot be installed in Meitar.\n\nDetails: ‪{0}‬",
+      "he": "האפליקציה בנויה עבור סוג מעבד שמיתר לא מריץ.\n\nמה אפשר לעשות: לחפש קובץ התקנה (APK) אחר של אותה אפליקציה, שמסומן ‪arm64-v8a‬ או ‪x86_64‬ (או אוניברסלי). ייתכן שאין קובץ כזה, ואז אי אפשר להתקין את האפליקציה במיתר.\n\nפרטים: ‪{0}‬"
     },
     "uninstalled": {
       "en": "uninstalled {0}",
