@@ -175,6 +175,95 @@ jobs:
           path: screens/
           retention-days: 30
 
+  window-frame-build:
+    name: בניית כלי התצוגה של מסגרת החלון
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # היסטוריה מלאה: ה"לפני" נלקח מהקומיט הנעוץ של גרסה 1.2.2
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: הורדת המהדר
+        run: |
+          mkdir -p ~/toolchain
+          curl -fsSL "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_TAG/$LLVM_MINGW_NAME.tar.xz" \
+            | tar -xJ -C ~/toolchain
+      - name: בנייה עם ההגדרות של הפרויקט
+        run: |
+          CXX="$HOME/toolchain/$LLVM_MINGW_NAME/bin/x86_64-w64-mingw32-clang++"
+          # כמו cmake/aosp/window.cmake: בלי NOGDI, והאזהרות הן שגיאות
+          FLAGS="-std=c++20 -UNOGDI -DWIN32_LEAN_AND_MEAN -DNOMINMAX -D_WIN32_WINNT=0x0A00 -Wall -Wextra -Werror"
+          mkdir -p out before
+          # "אחרי": מול window_frame.h של הענף
+          $CXX $FLAGS -municode tools/ui/window-frame-preview.cc -o out/window-frame-preview.exe \
+            -luser32 -lgdi32 -ladvapi32 -static
+          # "לפני": מול window_frame.h של גרסה 1.2.2 (הקומיט שבו product פורסם)
+          git show 1cd7dd25b749b10e04767299551ec0430ba3f89a:compat/hwui/window/window_frame.h > before/window_frame_before.h
+          $CXX $FLAGS -municode -DPREVIEW_BEFORE -Ibefore tools/ui/window-frame-preview.cc \
+            -o out/window-frame-preview-before.exe -luser32 -lgdi32 -ladvapi32 -static
+          # הבדיקה של המוצר, כמו ב-cmake/aosp/window.cmake (user32 gdi32)
+          $CXX $FLAGS tests/native/window_frame_test.cc -o out/window_frame_test.exe -luser32 -lgdi32 -static
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-frame-preview-tool
+          path: out/
+          retention-days: 3
+
+  window-frame-render:
+    # windows-2022 הוא מבוסס Windows 10: בלי צבע כותרת מותאם, רק מצב כהה. windows-2025 מבוסס Windows 11
+    name: צילומי מסגרת החלון על Windows (${{ matrix.os }})
+    needs: window-frame-build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: window-frame-preview-tool
+          path: tool
+      - name: בדיקת המסגרת של המוצר (גיאומטריה, hit-test, צבעים, דליפת GDI)
+        shell: pwsh
+        run: |
+          & tool/window_frame_test.exe
+          if ($LASTEXITCODE -ne 0) { throw "window_frame_test נכשל בקוד $LASTEXITCODE" }
+      - name: הצגה וצילום של החלונות, "לפני" ו"אחרי"
+        shell: pwsh
+        run: |
+          $raw = New-Item -ItemType Directory -Force -Path raw
+          & tool/window-frame-preview-before.exe $raw.FullName
+          if ($LASTEXITCODE -ne 0) { throw "window-frame-preview-before נכשל בקוד $LASTEXITCODE" }
+          & tool/window-frame-preview.exe $raw.FullName
+          if ($LASTEXITCODE -ne 0) { throw "window-frame-preview נכשל בקוד $LASTEXITCODE" }
+          Add-Type -AssemblyName System.Drawing
+          $screens = New-Item -ItemType Directory -Force -Path screens
+          foreach ($file in Get-ChildItem $raw -Filter *.bmp) {
+            $image = [Drawing.Image]::FromFile($file.FullName)
+            $image.Save((Join-Path $screens.FullName ($file.BaseName + '-${{ matrix.os }}.png')), [Drawing.Imaging.ImageFormat]::Png)
+            $image.Dispose()
+          }
+          $count = @(Get-ChildItem $screens -Filter *.png).Count
+          if ($count -lt 17) { throw "נוצרו רק $count צילומים" }
+      - name: הצילומים גם בלוג (base64), לסביבות שלא מגיעות לאחסון ה-artifacts
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          foreach ($file in Get-ChildItem screens -Filter *.png | Sort-Object Name) {
+            "WINFRAME-PNG-BEGIN $($file.Name)"
+            $data = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file.FullName))
+            for ($i = 0; $i -lt $data.Length; $i += 4000) { $data.Substring($i, [Math]::Min(4000, $data.Length - $i)) }
+            'WINFRAME-PNG-END'
+          }
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: window-frame-screens-${{ matrix.os }}
+          path: screens/
+          retention-days: 30
+
   license-page:
     name: דף הרישיון באשף ההתקנה
     runs-on: windows-2022
