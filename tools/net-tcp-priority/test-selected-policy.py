@@ -356,6 +356,23 @@ def preceding_gles_property_source(source):
   subprocess.run(['git','apply','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
   assert (work/path).read_bytes()==source,'gles property transition does not reproduce: '+path
  return previous
+# /proc/self/map_files (wave 6, item 11) adds one helper and four lookups to
+# procfs.cc, which the OFD receipt pins by digest. Reverse only that exact patch
+# to recover the receipt's bytes; any other change to procfs.cc still fails.
+PROCFS_MAP_FILES_PATCH='tools/net-tcp-priority/qualified/procfs-map-files.patch'
+PROCFS_MAP_FILES_PATCH_SHA256='19508b920e6a1542851ab66eff9a3d54c0a77da6d294998c17473bba9819075a'
+def preceding_procfs_source(actual):
+ path='compat/posix/src/procfs.cc'
+ patch=(ROOT/PROCFS_MAP_FILES_PATCH).read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==PROCFS_MAP_FILES_PATCH_SHA256,'procfs map_files transition changed'
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==[path]
+ with tempfile.TemporaryDirectory(prefix='gesher-procfs-qualification-') as temporary:
+  work=Path(temporary)
+  (work/path).parent.mkdir(parents=True)
+  (work/path).write_bytes(actual)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  return (work/path).read_bytes()
 def preceding_logging_property_source(source, header_source):
  path='compat/posix/src/system_properties.cc'
  source=preceding_gles_property_source(source)
@@ -506,6 +523,9 @@ def preceding_appcontainer_identity_sources(netlink):
   work=Path(temporary)
   for path,digest in APPCONTAINER_IDENTITY_SOURCE_SHA256.items():
    source=netlink.get(path,(ROOT/path).read_bytes())
+   # שכבת map_files של procfs.cc (גל 6, פריט 11) מונחת מעל שכבת הזהות הזאת: היא מתהפכת
+   # קודם, כדי לחזור לבתים שהגיבוב של שכבת הזהות מאמת.
+   if path=='compat/posix/src/procfs.cc':source=preceding_procfs_source(source)
    assert hashlib.sha256(source).hexdigest()==digest,path
    (work/path).parent.mkdir(parents=True,exist_ok=True)
    (work/path).write_bytes(source)
