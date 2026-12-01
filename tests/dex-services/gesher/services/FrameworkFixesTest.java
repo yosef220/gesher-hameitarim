@@ -228,10 +228,20 @@ public final class FrameworkFixesTest {
         require(started.await(30, TimeUnit.SECONDS), "NSD start callback missing");
         manager.getMethod("registerService", infoType, int.class, Executor.class, registration)
                 .invoke(nsd, info, dnsSd, now, onRegistration);
-        manager.getMethod("unregisterService", registration).invoke(nsd, onRegistration);
+        // Registration is real, so with no NSD registration service reachable (this process has
+        // no device) it fails through its listener. The failed listener is released before its
+        // callback runs, so unregistering it afterwards reports "listener not registered", as on
+        // Android. Waiting for the callback first keeps the order independent of thread timing.
+        require(registrationFailed.await(30, TimeUnit.SECONDS), "NSD unavailable registration callback missing");
+        try {
+            manager.getMethod("unregisterService", registration).invoke(nsd, onRegistration);
+            throw new AssertionError("unregistering a failed listener did not throw");
+        } catch (java.lang.reflect.InvocationTargetException refused) {
+            require(refused.getCause() instanceof IllegalArgumentException,
+                    "unregistering a failed listener threw " + refused.getCause());
+        }
         manager.getMethod("stopServiceDiscovery", discovery).invoke(nsd, onDiscovery);
         require(stopped.await(30, TimeUnit.SECONDS), "NSD stop callback missing");
-        require(registrationFailed.await(30, TimeUnit.SECONDS), "NSD unsupported registration callback missing");
         require(calls.contains("onDiscoveryStarted " + browseType), "discovery did not start: " + calls);
         require(calls.contains("onRegistrationFailed 0"),
                 "registering did not fail with FAILURE_INTERNAL_ERROR: " + calls);
@@ -239,7 +249,8 @@ public final class FrameworkFixesTest {
                 "discovery stop did not use its executor: " + calls);
         require(calls.size() == 3, "unexpected NSD callbacks: " + calls);
         System.out.println("FrameworkFixesTest: android.net.nsd.NsdManager: discovery starts, "
-                + "registration fails through its listener, unregistering does not throw");
+                + "registration without a reachable service fails through its listener, "
+                + "unregistering the released listener throws");
     }
 
     /** Runs a DnsResolver call whose last argument is its callback; the answer or error. */
