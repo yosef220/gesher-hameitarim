@@ -57,6 +57,11 @@ public final class PackageManagerService extends IPackageManager.Default {
     private final PermissionPolicy mPermissions;
     /** Windows' mailto/tel/sms/geo handlers (WindowsUriHandlers), present only when registered. */
     private final WindowsUriHandlers mUriHandlers = new WindowsUriHandlers(WindowsHost::hasUrlHandler);
+    /**
+     * Stands in for {@link #mUriHandlers} in a service made without its constructor (the
+     * tests allocate one with Unsafe, which runs no field initializer): no Windows handlers.
+     */
+    private static final WindowsUriHandlers NO_URI_HANDLERS = new WindowsUriHandlers(null);
     private final Executor mPackageEventExecutor = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "gesher-package-events");
         thread.setDaemon(true);
@@ -547,13 +552,14 @@ public final class PackageManagerService extends IPackageManager.Default {
     }
 
     WindowsUriHandlers uriHandlers() {
-        return mUriHandlers;
+        WindowsUriHandlers handlers = mUriHandlers;
+        return handlers != null ? handlers : NO_URI_HANDLERS;
     }
 
     /** The Windows URI handler package, while no APK of that name is installed and Windows has a handler. */
     private boolean uriHandlerPackage(String packageName) {
         return WindowsUriHandlers.isHandlerPackage(packageName) && get(packageName) == null
-                && mUriHandlers.exists();
+                && uriHandlers().exists();
     }
 
     @Override
@@ -581,7 +587,7 @@ public final class PackageManagerService extends IPackageManager.Default {
             return BrowserPackageSupport.createPackageInfo(flags);
         }
         if (WindowsUriHandlers.isHandlerPackage(packageName)) {
-            return mUriHandlers.packageInfo(flags);
+            return uriHandlers().packageInfo(flags);
         }
         return null;
     }
@@ -622,7 +628,7 @@ public final class PackageManagerService extends IPackageManager.Default {
             return BrowserPackageSupport.createApplicationInfo(flags);
         }
         if (WindowsUriHandlers.isHandlerPackage(packageName)) {
-            return mUriHandlers.applicationInfo(flags);
+            return uriHandlers().applicationInfo(flags);
         }
         return null;
     }
@@ -661,7 +667,7 @@ public final class PackageManagerService extends IPackageManager.Default {
             return BrowserPackageSupport.activityInfo(className.getClassName(), flags);
         }
         if (p == null && userId == 0 && WindowsUriHandlers.isHandlerPackage(className.getPackageName())) {
-            return mUriHandlers.activityInfo(className.getClassName(), flags);
+            return uriHandlers().activityInfo(className.getClassName(), flags);
         }
         return p == null ? null : p.activityInfo(className.getClassName(), flags);
     }
@@ -731,7 +737,7 @@ public final class PackageManagerService extends IPackageManager.Default {
         // Windows' mailto/tel/sms/geo handlers (WindowsUriHandlers), likewise after the
         // installed apps, and only while Windows has a handler registered for the scheme.
         if (intent != null && userId == 0 && get(WindowsUriHandlers.PACKAGE) == null) {
-            result.addAll(mUriHandlers.queryIntentActivities(intent, resolvedType, flags));
+            result.addAll(uriHandlers().queryIntentActivities(intent, resolvedType, flags));
         }
         return result;
     }
