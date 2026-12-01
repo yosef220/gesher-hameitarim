@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 using DWORD = uint32_t;
@@ -51,6 +52,12 @@ inline auto RegionAt(uint8_t* at, size_t bytes) {
 inline void GetSystemInfo(SYSTEM_INFO* info) { info->dwPageSize = vm_boundary::page; }
 inline DWORD GetCurrentThreadId() { return vm_boundary::thread; }
 inline DWORD GetLastError() { return 0; }
+// EnvRelease (ADR 0092, בקטע ההשכרה של translator.cc) מוותר על התור בזמן שהוא ממתין לנעילת
+// הבריכה. בגבול המארח אין fork, ולכן הפונקציה רק נותנת לחוט האחר להמשיך.
+inline BOOL SwitchToThread() {
+  std::this_thread::yield();
+  return 1;
+}
 inline HANDLE GetCurrentProcess() { return reinterpret_cast<HANDLE>(uintptr_t{1}); }
 inline HANDLE GetCurrentThread() { return reinterpret_cast<HANDLE>(uintptr_t{2}); }
 inline BOOL DuplicateHandle(HANDLE process, HANDLE thread, HANDLE target, HANDLE* result,
