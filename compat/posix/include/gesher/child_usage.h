@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <windows.h>
 
+#include <atomic>
+
 namespace gesher::child_usage {
 
 using Token = uint64_t;
@@ -14,14 +16,25 @@ struct Cpu {
 };
 static_assert(sizeof(Cpu) == 16);
 
-enum class Operation : uint32_t { kRegister = 1, kCollect, kForget, kSnapshot, kAbandonReaped };
+enum class Operation : uint32_t {
+  kRegister = 1, kCollect, kForget, kSnapshot, kAbandonReaped, kMarkUnavailable, kResetForkedChild
+};
 using Owner = DWORD (*)(Operation, HANDLE, Token*, Cpu*);
 
 inline DWORD Call(Operation operation, HANDLE process, Token* token, Cpu* cpu) {
   // The executable owns one ledger. A private DLL copy must never silently
   // split Java, guest-Bionic and POSIX resource queries into different totals.
-  static auto owner = reinterpret_cast<Owner>(
-      GetProcAddress(GetModuleHandleW(nullptr), "gesher_child_usage_owner_v1"));
+  // The pointer is cached by one idempotent store, not by a function-local
+  // static: a fork can clone this process while another thread makes the first
+  // call, and a forked child must never wait for an initialization guard that
+  // only that thread (which the child does not have) could release.
+  static std::atomic<Owner> cached{nullptr};
+  Owner owner = cached.load(std::memory_order_acquire);
+  if (!owner) {
+    owner = reinterpret_cast<Owner>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(nullptr), "gesher_child_usage_owner_v1")));
+    if (owner) cached.store(owner, std::memory_order_release);
+  }
   return owner ? owner(operation, process, token, cpu) : ERROR_PROC_NOT_FOUND;
 }
 inline DWORD Register(HANDLE process, Token* token) {
@@ -43,6 +56,23 @@ inline DWORD Snapshot(Cpu* cpu) {
 // resources even if the provider cannot finish. Never expose partial totals.
 inline DWORD AbandonReaped(Token token) {
   return Call(Operation::kAbandonReaped, nullptr, &token, nullptr);
+}
+// A real child exists that could not be registered (no handle, no memory, a
+// duplicate). The child itself is neither killed nor refused: it still runs and
+// is reaped normally. Its CPU will never be added, so the cumulative totals are
+// incomplete for the life of this process and queries fail rather than report
+// a partial number. `reason` is a Win32 error (the first reason is kept).
+inline DWORD MarkUnavailable(DWORD reason) {
+  Token value = reason;  // the ABI has no other output slot; this carries the reason in
+  return Call(Operation::kMarkUnavailable, nullptr, &value, nullptr);
+}
+// In a forked child (gesher/fork.h), after the clone: the parent's children are
+// not its children, so it starts with no records and zero totals, as fork(2)
+// gives a Linux child. It closes the process handles it inherited from the
+// parent's records. Only for the child's only thread while it still holds the
+// fork set, which includes this ledger's lock (child_usage.cc).
+inline DWORD ResetForkedChild() {
+  return Call(Operation::kResetForkedChild, nullptr, nullptr, nullptr);
 }
 
 // Both the guest and gesher-base use Linux errno numbers, independently of

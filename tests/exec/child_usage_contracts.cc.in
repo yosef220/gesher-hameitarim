@@ -3,6 +3,7 @@
 // On Linux only the explicitly isolated windows.h boundary is simulated.
 #include <windows.h>
 #include <gesher/child_usage.h>
+#include <gesher/fork.h>
 #include <atomic>
 #include <cerrno>
 #include <climits>
@@ -15,6 +16,7 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <vector>
 #ifdef _WIN32
 #include <io.h>
 #include <psapi.h>
@@ -34,9 +36,35 @@ void Require(bool ok, const char* why) {
 namespace ex {
 @EXIT_STATUS@
 }
+// What the production sections call in gesher-base's fork and mailbox code. The
+// registry records what gesher/fork.h's macro registers, so the tests can take
+// the fork set the way a real fork does (ForkSet below).
+namespace gesher {
+struct RegisteredLock { int order; const char* name; ForkLockGet get; const ForkLockOps* ops; };
+std::vector<RegisteredLock>& Registry() { static std::vector<RegisteredLock> registry; return registry; }
+void RegisterForkLock(int order, const char* name, ForkLockGet get, const ForkLockOps* ops) {
+  Registry().push_back({order, name, get, ops});
+}
+std::atomic<bool> forked_child{false};
+bool InForkedChild() { return forked_child; }
+bool UsesForkExitCodes() { return forked_child; }
+void ForgetChildMailbox(DWORD) {}
+std::mutex& ForkHelperLock() { static std::mutex lock; return lock; }
+bool StartHelperThread(LPTHREAD_START_ROUTINE routine, void* argument, SIZE_T, DWORD*) {
+  std::thread([routine, argument] { routine(argument); }).detach();
+  return true;
+}
+}
 namespace gesher::bionic {
-constexpr int kSigchld = 17, kCldExited = 1, kEFAULT = 14, kEINVAL = 22, kENOSYS = 38;
+constexpr int kSigchld = 17, kCldExited = 1, kCldKilled = 2, kEFAULT = 14, kEINVAL = 22, kEINTR = 4;
 @RESOURCE_TYPES@
+std::atomic<bool> auto_reaped{false};  // SIGCHLD ignored or SA_NOCLDWAIT
+bool ChildrenAutoReaped() { return auto_reaped; }
+int PtraceWaitPoll(int, int, int*, bool*, bool (*)(int)) { return 0; }
+void DeliverPendingSignals() {}
+int InterruptibleWaitPoint(uint32_t ms) { Sleep(ms); return 0; }
+std::mutex g_popen_mutex;
+std::map<void*, int> g_popen;
 std::atomic<void (*)()> signal_hook{nullptr};
 std::atomic<unsigned> signals{0};
 void DeliverExternalSignal(int, int, int, int, bool) {
@@ -47,6 +75,7 @@ void DeliverExternalSignal(int, int, int, int, bool) {
 void InterruptibleSleep(int ms, void*, int* error) { Sleep(static_cast<DWORD>(ms)); *error = 0; }
 @NATIVE_CHILDREN@
 @NATIVE_WAIT@
+@FORK_CHILD_STATE@
 @RESOURCE_QUERIES@
 }
 namespace java {
@@ -258,6 +287,11 @@ void Native() {
   Require(guest::Wait4(pid, &status, 0, &usage) == pid && status == ex::WaitStatus(37), "production wait4 preserves actual child status");
   Require(Micros(usage.ru_utime) == expected.user_100ns / 10 && Micros(usage.ru_stime) == expected.kernel_100ns / 10,
           "production wait4 writes that child's measured user/system CPU");
+#if @HOST_ONLY@
+  Require(usage.ru_maxrss == static_cast<int64_t>(FixturePeakKiB(static_cast<DWORD>(pid))) &&
+          usage.ru_minflt == static_cast<int64_t>(FixtureFaults(static_cast<DWORD>(pid))),
+          "wait4 still reports the child's peak working set and page faults");
+#endif
   Require(Equal(Snapshot(), Add(before, expected)), "native wait4 commits its child once");
   Queries(Add(before, expected));
   errno = 0;
@@ -358,14 +392,6 @@ void Faults() {
           "copy-out failure cannot resurrect or double count a consumed child");
   CloseHandle(worker.process);
 
-  guest::Child synthetic{}; synthetic.exited = true; synthetic.status = 7 << 8;
-  guest::g_children.emplace(9999, synthetic); before = Snapshot();
-  guest::LinuxRusage no_measurement{};
-  Require(guest::Wait4(9999, nullptr, 0, &no_measurement) == -1 && errno == 38 && Equal(Snapshot(), before),
-          "inline synthetic child cannot report fabricated CPU");
-  Require(guest::Waitpid(9999, nullptr, 0) == 9999 && Equal(Snapshot(), before),
-          "ordinary synthetic status wait remains isolated from real CPU totals");
-
   // Distinct identities deliberately reuse the same PID. A stale token cannot
   // consume the replacement, even after the old record and handle disappear.
   worker = Spawn(0); p = static_cast<boundary::Process*>(worker.process);
@@ -464,6 +490,133 @@ void Overflow() {
 }
 #endif
 
+
+#if @HAS_USAGE@
+// A fork (gesher/fork.h) takes every lock of the fork set, the child resets what
+// the parent's children left in its copy of the process tables while it holds
+// them, and then makes each lock anew. Done here with the registry the real
+// registration macro filled, so the ledger's lock really is in the set.
+void ForkSet() {
+  const gesher::RegisteredLock* entry = nullptr;
+  for (const auto& lock : gesher::Registry())
+    if (std::strstr(lock.name, "child_usage")) entry = &lock;
+  Require(entry != nullptr && entry->order == gesher::kForkOrderProcess && entry->get() != nullptr,
+          "the ledger's lock is registered in the fork set, with the process tables");
+  if (!entry) return;
+  Worker kept = Spawn(0), reaped = Spawn(0);
+  int kept_pid = static_cast<int>(GetProcessId(kept.process));
+  guest::Track(kept_pid, Retain(kept.process));
+  cu::Token reaped_token = 0, kept_token = guest::g_children.at(kept_pid).usage_token;
+  Require(kept_token != 0 && cu::Register(reaped.process, &reaped_token) == 0, "parent has two registered children");
+  Finish(reaped);
+  cu::Cpu sample{};
+  Require(cu::Collect(reaped_token, &sample) == 0, "parent has reaped one of them");
+  Require(Snapshot().user_100ns + Snapshot().kernel_100ns > 0, "parent has a nonzero reaped-children total");
+  CloseHandle(reaped.process);
+
+  Require(entry->ops->try_lock(entry->get()), "a fork takes the ledger's lock");
+  // The forked child's only thread, holding the set:
+  guest::ForkChildProcessState();
+  entry->ops->child(entry->get());  // ... then the lock is made anew
+  Require(Equal(Snapshot(), {0, 0}), "a forked child starts with zero reaped-children totals, as on Linux");
+  Require(guest::g_children.empty(), "the parent's children are not the forked child's children");
+  Require(cu::Collect(kept_token, &sample) == ERROR_NOT_FOUND && cu::Forget(kept_token) == ERROR_NOT_FOUND,
+          "the parent's records are gone: their tokens never count in the child");
+  errno = 0;
+  Require(guest::Waitpid(-1, nullptr, 0) == -1 && errno == 10, "the forked child has no child to wait for");
+  Finish(kept);
+  Require(Equal(Snapshot(), {0, 0}), "the parent's child ending later adds nothing in the forked child");
+  Worker own = Spawn(0); int own_pid = static_cast<int>(GetProcessId(own.process));
+  guest::Track(own_pid, Retain(own.process)); Finish(own);
+  cu::Cpu expected = Measured(own.process);
+  Require(guest::Waitpid(own_pid, nullptr, 0) == own_pid && Equal(Snapshot(), expected),
+          "the forked child accounts its own children from zero");
+  CloseHandle(own.process);
+  CloseHandle(kept.process);
+}
+
+// SIGCHLD ignored (or SA_NOCLDWAIT): Linux reaps a child at once and nobody waits
+// for it, so its CPU never reaches the totals: its record is dropped, not counted,
+// and the totals stay available.
+void AutoReap() {
+  cu::Cpu before = Snapshot();
+  guest::auto_reaped = true;
+  Worker worker = Spawn(3);
+  int pid = static_cast<int>(GetProcessId(worker.process));
+  guest::Track(pid, Retain(worker.process));
+  Finish(worker);  // its watcher (a thread-pool callback on Windows) reaps it
+  for (int i = 0; i < 5000; ++i) {
+    { std::lock_guard<std::mutex> lock(guest::g_children_mutex); if (guest::g_children.count(pid) == 0) break; }
+    Sleep(1);
+  }
+  guest::auto_reaped = false;
+  Require(guest::g_children.count(pid) == 0, "an auto-reaped child is released by its exit watcher");
+  cu::Token again = 0;
+  Require(cu::Register(worker.process, &again) == 0 && cu::Forget(again) == 0,
+          "its ledger record was dropped (the same process registers again)");
+  Require(Equal(Snapshot(), before), "an auto-reaped child adds no CPU, and the totals stay available");
+  CloseHandle(worker.process);
+
+#if @HOST_ONLY@
+  // The same through a wait that finds it first (no watcher ran).
+  boundary::fail_watch = true;
+  worker = Spawn(4); pid = static_cast<int>(GetProcessId(worker.process));
+  guest::Track(pid, Retain(worker.process));
+  boundary::fail_watch = false;
+  Require(guest::g_children.at(pid).callback == nullptr, "a failed thread-pool registration leaves the child tracked");
+  Finish(worker);
+  guest::auto_reaped = true;
+  errno = 0;
+  Require(guest::Waitpid(pid, nullptr, 0) == -1 && errno == 10, "a wait never reports an auto-reaped child");
+  guest::auto_reaped = false;
+  Require(guest::g_children.count(pid) == 0 && Equal(Snapshot(), before), "wait-time auto-reap adds no CPU either");
+  Require(cu::Register(worker.process, &again) == 0 && cu::Forget(again) == 0, "its record is dropped there too");
+  CloseHandle(worker.process);
+
+  // A failed thread-pool registration does not stop the child from being waited for and accounted.
+  boundary::fail_watch = true;
+  worker = Spawn(6); pid = static_cast<int>(GetProcessId(worker.process));
+  guest::Track(pid, Retain(worker.process));
+  boundary::fail_watch = false;
+  Finish(worker);
+  cu::Cpu expected = Measured(worker.process);
+  Require(guest::Waitpid(pid, nullptr, 0) == pid && Equal(Snapshot(), Add(before, expected)),
+          "a child without an exit watcher is still reaped and counted");
+  CloseHandle(worker.process);
+#endif
+}
+#endif
+
+#if @HOST_ONLY@ && @HAS_USAGE@
+// A child that cannot be registered still runs and is waited for: the totals
+// become unavailable (a truthful error), never a partial number, and wait4 still
+// reports what Windows measured for that child. A forked child is not affected.
+void RegisterFailure() {
+  Worker worker = Spawn(9);
+  int pid = static_cast<int>(GetProcessId(worker.process));
+  HANDLE own = Retain(worker.process);
+  boundary::fail_duplicate = true;
+  guest::Track(pid, own);
+  boundary::fail_duplicate = false;
+  Require(guest::g_children.count(pid) == 1 && guest::g_children.at(pid).usage_token == 0,
+          "an unregistered child is still tracked, not killed or refused");
+  UnavailableQueries(ERROR_INVALID_DATA);
+  Finish(worker);
+  cu::Cpu expected = Measured(worker.process);
+  int status = 0;
+  guest::LinuxRusage usage; std::memset(&usage, 0x5a, sizeof(usage));
+  Require(guest::Wait4(pid, &status, 0, &usage) == pid && status == ex::WaitStatus(9),
+          "wait4 still reaps it with its real status");
+  Require(Micros(usage.ru_utime) == expected.user_100ns / 10 && Micros(usage.ru_stime) == expected.kernel_100ns / 10,
+          "wait4 reports the CPU measured for that very child");
+  UnavailableQueries(ERROR_INVALID_DATA);  // the totals stay incomplete: that child is not in them
+  CloseHandle(worker.process);
+  // The forked child starts clean: its parent's problem is not its own.
+  guest::ForkChildProcessState();
+  Require(Equal(Snapshot(), {0, 0}), "a forked child's totals are available again, from zero");
+}
+#endif
+
 int main(int argc, char** argv) {
 #ifdef _WIN32
   if (argc > 1 && std::strcmp(argv[1], "--child") == 0) return ChildMain(argc, argv);
@@ -472,12 +625,18 @@ int main(int argc, char** argv) {
   boundary::current->pid = 1;
   if (argc > 1 && std::strcmp(argv[1], "normal") != 0) {
     if (std::strcmp(argv[1], "overflow") == 0) Overflow();
+#if @HAS_USAGE@
+    else if (std::strcmp(argv[1], "register-failure") == 0) RegisterFailure();
+#endif
     else SampleFailure(argv[1]);
     std::printf("CONTROLLED HOST failure contract: %d checks, %d failed\n", checks.load(), failures.load());
     return failures ? 1 : 0;
   }
 #endif
   Provider(); Native(); Java(); SelfQueries();
+#if @HAS_USAGE@
+  ForkSet(); AutoReap();
+#endif
 #if @HOST_ONLY_REPEAT@
   SelfFailures(); Faults();
 #endif

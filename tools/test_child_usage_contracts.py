@@ -49,6 +49,7 @@ def main():
         "@RESOURCE_TYPES@": "" if shared_resource else between(resource_body, "struct LinuxTimeval", "LinuxTimeval Tv"),
         "@NATIVE_CHILDREN@": between(native, "// --- the shim's children", "// --- the environment and working directory"),
         "@NATIVE_WAIT@": between(native, "constexpr int kWNOHANG =", "// --- system / popen"),
+        "@FORK_CHILD_STATE@": between(native, "void ForkChildProcessState() {", "// Returns the child's pid in the parent") if "ResetForkedChild" in native else "",
         "@RESOURCE_QUERIES@": resource_body,
         "@JAVA_CHILDREN@": between(java, "std::mutex g_mutex;", "// The program being started"),
         "@JAVA_WAIT@": between(java, "jint JNICALL WaitForProcessExit(", "// Process.destroy():"),
@@ -63,21 +64,12 @@ def main():
         "@GENERATION_CONTROL@": '''
   worker = Spawn(0); p = static_cast<boundary::Process*>(worker.process); pid = static_cast<int>(p->pid);
   guest::Track(pid, Retain(worker.process));
-  auto* stale = new guest::ChildWatch{pid, guest::g_children.at(pid).usage_token - 1};
+  auto* stale = new guest::ChildWatch{pid, guest::g_children.at(pid).generation - 1};
   stale->references = 1;
   guest::OnChildExit(stale, 0);
   Require(!guest::g_children.at(pid).exited, "stale callback cannot mark the replacement PID exited");
   Finish(worker); Require(guest::Waitpid(pid, nullptr, 0) == pid, "replacement generation remains normally reapable");
   CloseHandle(worker.process);
-
-  worker = Spawn(0); pid = static_cast<int>(GetProcessId(worker.process));
-  HANDLE borrowed = Retain(worker.process); boundary::fail_watch = true;
-  Require(guest::Track(pid, borrowed) == ERROR_NOT_ENOUGH_MEMORY && guest::g_children.count(pid) == 0,
-          "callback-registration failure removes native record");
-  boundary::fail_watch = false;
-  Require(cu::Register(worker.process, &token) == 0 && cu::Forget(token) == 0,
-          "callback-registration failure rolls back provider identity and retained handle");
-  CloseHandle(borrowed); Finish(worker); CloseHandle(worker.process);
 ''' if has_usage else "",
     }
     # Avoid declaring the baseline ABI twice: it needs to be visible to native
@@ -85,8 +77,11 @@ def main():
     if not shared_resource:
         pieces["@RESOURCE_QUERIES@"] = resource_body.replace(pieces["@RESOURCE_TYPES@"], "")
     source = (ROOT / "tests/exec/child_usage_contracts.cc.in").read_text()
+    # The yes/no switches are used wherever a section depends on them; every
+    # production section is inserted exactly once.
+    switches = ("@HAS_USAGE@", "@HOST_ONLY@", "@HOST_ONLY_REPEAT@")
     for marker, body in pieces.items():
-        if source.count(marker) != 1:
+        if source.count(marker) < 1 or (marker not in switches and source.count(marker) != 1):
             raise ValueError("ambiguous fixture marker: " + marker)
         source = source.replace(marker, body)
     for name, body in sources.items():
@@ -97,6 +92,7 @@ def main():
         include = folder / "include"
         (include / "gesher").mkdir(parents=True, exist_ok=True)
         for src, dst in ((ROOT / "compat/posix/include/gesher/child_usage.h", include / "gesher/child_usage.h"),
+                         (ROOT / "compat/posix/include/gesher/fork.h", include / "gesher/fork.h"),
                          (ROOT / "compat/bionic/resource_usage.h", include / "resource_usage.h")):
             shutil.copyfile(src, dst)
         if not windows:
@@ -118,7 +114,7 @@ def main():
         subprocess.run(command, cwd=folder, check=True, timeout=120)
         if windows:
             peer = folder / "peer.cc"
-            peer.write_text('#include <gesher/child_usage.h>\nextern "C" __declspec(dllexport) DWORD peer_snapshot(gesher::child_usage::Cpu* cpu) { return gesher::child_usage::Snapshot(cpu); }\nextern "C" __declspec(dllexport) DWORD peer_register(HANDLE h, gesher::child_usage::Token* token) { return gesher::child_usage::Register(h, token); }\n')
+            peer.write_text('#include <gesher/child_usage.h>\n#include <gesher/fork.h>\n// This DLL\'s private copy of the owner object registers its (never used) lock in a registry nobody walks.\nnamespace gesher { void RegisterForkLock(int, const char*, ForkLockGet, const ForkLockOps*) {} }\nextern "C" __declspec(dllexport) DWORD peer_snapshot(gesher::child_usage::Cpu* cpu) { return gesher::child_usage::Snapshot(cpu); }\nextern "C" __declspec(dllexport) DWORD peer_register(HANDLE h, gesher::child_usage::Token* token) { return gesher::child_usage::Register(h, token); }\n')
             if os.name == "nt":
                 command = common + ["/LD", str(peer), str(provider), "/Fe:" + str(folder / "child-usage-peer.dll")]
             else:
@@ -128,7 +124,7 @@ def main():
             print("Windows cross-build only; no execution:", folder, flush=True)
             return 0
         failed = False
-        for case in (["normal"] if windows else ["normal", "native-sample-failure", "wait4-sample-failure", "java-sample-failure", "overflow"]):
+        for case in (["normal"] if windows else ["normal", "native-sample-failure", "wait4-sample-failure", "java-sample-failure", "overflow", "register-failure"]):
             result = subprocess.run([str(output), case], cwd=folder, text=True, capture_output=True, timeout=50)
             print(case + ": " + result.stdout, end="", flush=True)
             if result.returncode:

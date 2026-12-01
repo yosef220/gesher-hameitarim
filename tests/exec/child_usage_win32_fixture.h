@@ -14,8 +14,10 @@
 #include <vector>
 
 #define CALLBACK
+#define WINAPI
 #define __declspec(x)
 using DWORD = uint32_t;
+using SIZE_T = size_t;
 using BOOL = int;
 using BOOLEAN = unsigned char;
 using HANDLE = void*;
@@ -27,7 +29,7 @@ constexpr DWORD ERROR_SUCCESS = 0, ERROR_INVALID_PARAMETER = 87, ERROR_INVALID_H
     ERROR_ARITHMETIC_OVERFLOW = 534, ERROR_IO_INCOMPLETE = 996, ERROR_PROC_NOT_FOUND = 127,
     ERROR_ACCESS_DENIED = 5, ERROR_IO_PENDING = 997, ERROR_INVALID_DATA = 13;
 constexpr DWORD WAIT_OBJECT_0 = 0, WAIT_TIMEOUT = 258, WAIT_FAILED = 0xffffffffu,
-    INFINITE = 0xffffffffu, STILL_ACTIVE = 259, WT_EXECUTEONLYONCE = 8,
+    INFINITE = 0xffffffffu, STILL_ACTIVE = 259, WT_EXECUTEONLYONCE = 8, MAXIMUM_WAIT_OBJECTS = 64,
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, SYNCHRONIZE = 0x100000, HEAP_ZERO_MEMORY = 8;
 #define INVALID_HANDLE_VALUE reinterpret_cast<HANDLE>(intptr_t{-1})
 constexpr DWORD MEM_COMMIT = 0x1000, PAGE_GUARD = 0x100, PAGE_READWRITE = 4,
@@ -35,12 +37,21 @@ constexpr DWORD MEM_COMMIT = 0x1000, PAGE_GUARD = 0x100, PAGE_READWRITE = 4,
 struct FILETIME { DWORD dwLowDateTime = 0, dwHighDateTime = 0; };
 struct MEMORY_BASIC_INFORMATION { void* BaseAddress; size_t RegionSize; DWORD State, Protect; };
 struct PROCESS_MEMORY_COUNTERS { DWORD cb = 0; size_t PeakWorkingSetSize = 0; DWORD PageFaultCount = 0; };
-using SRWLOCK = std::shared_mutex;
+// A struct, not an alias of std::shared_mutex: gesher/fork.h specialises its lock
+// traits for both types, which must stay distinct as they are on Windows.
+struct SRWLOCK { std::shared_mutex lock; };
 #define SRWLOCK_INIT {}
-inline void AcquireSRWLockExclusive(SRWLOCK* lock) { lock->lock(); }
-inline void ReleaseSRWLockExclusive(SRWLOCK* lock) { lock->unlock(); }
-inline void AcquireSRWLockShared(SRWLOCK* lock) { lock->lock_shared(); }
-inline void ReleaseSRWLockShared(SRWLOCK* lock) { lock->unlock_shared(); }
+inline void AcquireSRWLockExclusive(SRWLOCK* lock) { lock->lock.lock(); }
+inline void ReleaseSRWLockExclusive(SRWLOCK* lock) { lock->lock.unlock(); }
+inline void AcquireSRWLockShared(SRWLOCK* lock) { lock->lock.lock_shared(); }
+inline void ReleaseSRWLockShared(SRWLOCK* lock) { lock->lock.unlock_shared(); }
+inline BOOLEAN TryAcquireSRWLockExclusive(SRWLOCK* lock) { return lock->lock.try_lock(); }
+// Made anew, as the child of a fork does with each lock of the fork set.
+inline void InitializeSRWLock(SRWLOCK* lock) { new (lock) SRWLOCK(); }
+inline BOOL SwitchToThread() { std::this_thread::yield(); return 1; }
+struct STARTUPINFOW {};
+struct PROCESS_INFORMATION {};
+using LPTHREAD_START_ROUTINE = DWORD (*)(void*);
 
 namespace boundary {
 struct Process {
@@ -116,11 +127,28 @@ inline BOOL GetThreadTimes(HANDLE h, FILETIME* a, FILETIME* b, FILETIME* c, FILE
   return FixtureTimes(h, a, b, c, d);
 }
 inline BOOL GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS*, DWORD) { return FALSE; }
+// The fake child's memory counters, derived from its pid (a fixed, checkable value).
+constexpr size_t FixturePeakKiB(DWORD pid) { return 4096 + pid; }
+constexpr DWORD FixtureFaults(DWORD pid) { return 100 + pid; }
+inline BOOL K32GetProcessMemoryInfo(HANDLE h, PROCESS_MEMORY_COUNTERS* counters, DWORD) {
+  auto* p = static_cast<boundary::Process*>(h);
+  if (!p || !p->handles) { boundary::error = ERROR_INVALID_HANDLE; return FALSE; }
+  counters->PeakWorkingSetSize = FixturePeakKiB(p->pid) * 1024;
+  counters->PageFaultCount = FixtureFaults(p->pid);
+  return 1;
+}
 inline DWORD WaitForSingleObject(HANDLE h, DWORD timeout) {
   auto* p = static_cast<boundary::Process*>(h);
   if (!p || !p->handles) { boundary::error = ERROR_INVALID_HANDLE; return WAIT_FAILED; }
   while (p->live && timeout == INFINITE) std::this_thread::yield();
   return p->live ? WAIT_TIMEOUT : WAIT_OBJECT_0;
+}
+inline DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL, DWORD) {
+  for (DWORD i = 0; i < count; ++i) {
+    auto* p = static_cast<boundary::Process*>(handles[i]);
+    if (p && p->handles && !p->live) return WAIT_OBJECT_0 + i;
+  }
+  return WAIT_TIMEOUT;
 }
 inline BOOL GetExitCodeProcess(HANDLE h, DWORD* code) {
   auto* p = static_cast<boundary::Process*>(h);

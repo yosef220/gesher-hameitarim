@@ -16,10 +16,12 @@ been waited for**. The Linux reference contracts describe the
 [resource totals](https://man7.org/linux/man-pages/man2/getrusage.2.html), and
 [clock-tick conversion](https://man7.org/linux/man-pages/man2/times.2.html).
 
-Previously guest `wait4` discarded its resource output, guest and POSIX
-`getrusage(RUSAGE_CHILDREN)` returned zeros, and guest `times` set both child
-fields to zero. The native and Java adapters already retained real Win32
-process handles but closed them without collecting the CPU sample.
+Previously guest and POSIX `getrusage(RUSAGE_CHILDREN)` returned zeros as a
+success, and guest `times` set both child fields to zero. Guest `wait4` already
+filled the one reaped child's `rusage` (its CPU from `GetProcessTimes`, peak
+working set and page faults), but nothing accumulated, and Java's children were
+counted nowhere. The native and Java adapters retained real Win32 process
+handles but closed them without adding the CPU sample to any total.
 
 | Path | Reap and query behavior |
 | --- | --- |
@@ -95,6 +97,39 @@ Totals retain 100 ns precision until the caller's ABI conversion. Guest
 checked for overflow. Summing before conversion preserves fractions across
 multiple children.
 
+## Forks, auto-reaped children and registration failures
+
+These follow the real fork of ADR 0092 and the native process adapter as they are
+now, not the code this change was first written against.
+
+- **Forked children** are real processes: the parent registers the clone's
+  process handle like a spawned child's and reaps it in `CollectOne`. A forked
+  child starts with no children and zero totals, as a Linux child does:
+  `ForkChildProcessState` calls `ResetForkedChild`, which drops the parent's
+  records and closes the process handles the clone inherited for them. The
+  ledger's lock is in the fork set (`GESHER_FORK_LOCK`, `kForkOrderProcess`), so
+  no thread is inside the ledger at the clone and the child's copy is consistent;
+  the child resets it while it holds the set, then the lock is made anew. The
+  reset also clears an unavailable state: a parent's incomplete totals are not
+  the child's.
+- **Children nobody waits for** (SIGCHLD ignored, or `SA_NOCLDWAIT`: Linux reaps
+  them at once) add no CPU to `RUSAGE_CHILDREN` on Linux, so their record is
+  dropped (`Forget`), neither counted nor making the totals unavailable.
+- **A child that cannot be registered** (no memory, no handle) is neither killed
+  nor refused: it has already started, and a forked one has already run guest
+  code. It is tracked and reaped as usual. Its CPU can never be added, so the
+  totals become unavailable (`MarkUnavailable`) and the queries fail with the
+  reason instead of reporting a number that leaves it out. `wait4` still reports
+  what Windows measured for that very child, read from the handle the shim holds.
+- **The ledger observes; it never changes a wait.** A record that cannot be
+  collected is retired and the totals become unavailable; the wait still reaps
+  the child and reports its real status.
+- A wait context carries the child's generation (the shim's own counter), so a
+  thread-pool callback that runs after its child was reaped and the pid reused
+  cannot mark the replacement as exited.
+- `wait4` keeps reporting the child's peak working set and page faults as before;
+  its CPU fields now come from the same sample that was added to the totals.
+
 ## Deliberately incomplete portions of N38
 
 - Only CPU user/system fields are implemented here. Other child `rusage`
@@ -106,11 +141,11 @@ multiple children.
 - `ExecReplace`, shell execution and tool-launcher waits still bypass these
   native/Java collectors. Their direct children and propagation through those
   wrappers remain separate work.
-- The pending fork-removal/descriptor PRs own the inline synthetic fork path.
-  An inline child has no independent process handle and cannot provide a real
-  sample. `wait4` with a resource pointer reports `ENOSYS` for it without
-  consuming it; ordinary status-only behavior remains as before. This change
-  does not relabel parent execution as measured child CPU.
+- A program that a forked child replaces with `exec` runs as that child's own
+  child (`ExecReplace`, ADR 0092): the parent measures the forked intermediate,
+  not the program it became. That program's CPU is a descendant's, so the
+  parent's totals do not include it. They are lower than Linux's for such a
+  child, and are never presented as covering it.
 - Existing process selection, signal, job-control and option semantics outside
   this accounting boundary have not been expanded.
 
@@ -124,8 +159,11 @@ and verbatim production native/Java reapers and resource-query functions. On a
 Linux host only the Win32 boundary is controlled. It checks once-only
 consumption, CPU units and fractional accumulation, failed queries and output preservation,
 overflow, PID reuse, stale callback generation, callback re-entry, rollback,
-bad output pointers, synthetic-child rejection and handle ownership. Fresh
-failure-control processes inject `GetProcessTimes` failure into the real
+bad output pointers, the fork set (the ledger's registered lock is taken like a
+fork does, and a forked child's reset leaves zero totals and no parent record),
+auto-reaped children, failed registrations and handle ownership. Fresh
+failure-control processes (and one for a failed registration, which also checks
+that a forked child recovers) inject `GetProcessTimes` failure into the real
 production collection code: a one-shot Java reaper must return the child's
 actual exit code and leave no owned record or handle; native status-only waits
 must also succeed; `wait4` must fail its CPU output without leaving another

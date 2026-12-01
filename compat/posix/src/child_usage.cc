@@ -1,4 +1,5 @@
 #include <gesher/child_usage.h>
+#include <gesher/fork.h>
 
 #include <limits.h>
 
@@ -125,12 +126,45 @@ DWORD Consume(Token* token, Cpu* cpu, bool collect, bool abandon_reaped = false)
   return error;
 }
 
+// A child that cannot be accounted: the totals can no longer be complete.
+DWORD MarkIncomplete(const Token* reason) {
+  DWORD error = reason && *reason ? static_cast<DWORD>(*reason) : ERROR_INVALID_DATA;
+  // ECHILD, which these two map to for a wait, is no answer for a resource query.
+  if (error == ERROR_INVALID_HANDLE || error == ERROR_NOT_FOUND) error = ERROR_INVALID_DATA;
+  AcquireSRWLockExclusive(&mutex);
+  if (!unavailable) unavailable = error;
+  ReleaseSRWLockExclusive(&mutex);
+  return ERROR_SUCCESS;
+}
+
+// In a forked child, called by its only thread while the fork set (this lock
+// included, child_usage.cc's registration below) is held: takes no lock, as the
+// child's copy of it is held by that thread and is made anew right after. The
+// records and their retained handles are the parent's children's; the handles
+// were inherited at the clone with the same values and are closed here. The
+// token counter is kept so that no token of the parent is ever reissued.
+DWORD ResetInForkedChild() {
+  Child* list = children;
+  children = nullptr;
+  total = {};
+  unavailable = ERROR_SUCCESS;
+  while (list) {
+    Child* next = list->next;
+    CloseHandle(list->process);
+    HeapFree(GetProcessHeap(), 0, list);
+    list = next;
+  }
+  return ERROR_SUCCESS;
+}
+
 DWORD Dispatch(Operation operation, HANDLE process, Token* token, Cpu* cpu) {
   switch (operation) {
     case Operation::kRegister: return RegisterOwned(process, token);
     case Operation::kCollect: return Consume(token, cpu, true);
     case Operation::kForget: return Consume(token, nullptr, false);
     case Operation::kAbandonReaped: return Consume(token, nullptr, false, true);
+    case Operation::kMarkUnavailable: return MarkIncomplete(token);
+    case Operation::kResetForkedChild: return ResetInForkedChild();
     case Operation::kSnapshot:
       if (!cpu) return ERROR_INVALID_PARAMETER;
       AcquireSRWLockShared(&mutex);
@@ -144,6 +178,13 @@ DWORD Dispatch(Operation operation, HANDLE process, Token* token, Cpu* cpu) {
 
 }  // namespace
 }  // namespace gesher::child_usage
+
+#ifdef GESHER_FORK_LOCK
+// fork (gesher/fork.h): the ledger's lock. A fork takes it, so that no thread is
+// inside the ledger at the clone and the child's copy of the records is
+// consistent; the child then resets it (ResetForkedChild) and makes the lock anew.
+GESHER_FORK_LOCK(gesher::kForkOrderProcess, SRWLOCK, gesher::child_usage::mutex);
+#endif
 
 // Force this private anchor into every executable, even if an import library
 // could otherwise satisfy a reference to the public DLL export.
