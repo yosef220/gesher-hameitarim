@@ -45,7 +45,7 @@
 
 | PR | כותרת | תוצאה | איפה | יחס שורות שכבר ב-product |
 |---|---|---|---|---|
-| #400 | Telephony over a Windows cellular modem (read-only, data-only) | כבר ב-product | הקבצים החדשים כולם נכנסו ב-#421. שני תיקוני הסיום: `requestCellInfoUpdate` קיים ב-`TelephonyService.java`; מצב ה-SIM בלי מודם נקבע שם אחרת במכוון ("superseding ADR 0087's ABSENT"). רק מסמך ההחלטה `docs/decisions/0091` לא נכנס | 93% |
+| #400 | Telephony over a Windows cellular modem (read-only, data-only) | כבר ב-product | הקבצים החדשים כולם נכנסו ב-#421. שני תיקוני הסיום: `requestCellInfoUpdate` קיים ב-`TelephonyService.java`; מצב ה-SIM בלי מודם נקבע שם אחרת במכוון ("superseding ADR 0087's ABSENT"). מסמך ההחלטה **כן נכנס**, בשם `docs/decisions/0092-telephony-cellular-modem.md` (המספר 0091 תפוס ב-`0091-apk-bundle-selection.md`; תוקן ב-01.12 אחרי בדיקה של `triage`) | 93% |
 | #397 | Report FEATURE_SENSOR_* for the sensors SensorManager lists | כבר ב-product | ‏#421. הקוד ב-`PackageManagerService.java` והבדיקה ב-`PackageServiceQueriesTest.java` | 82% |
 | #396 | Report the system features Windows backs; declare OpenGL ES 3.0 | כבר ב-product | ‏#421, ו-#474 (OpenGL ES 3.0) | 83% |
 | #388 | fix: complete round 1 compatibility and performance work from #381 | כבר ב-product | ‏#381 (8 קבצים חדשים) | 97% |
@@ -65,7 +65,7 @@
 | #202 | ci: overlap builds with preflight, split the media shard and save caches only  | כבר ב-product | ‏#213 ו-#215 | 99% |
 | #201 | fix(providers): bind and validate each provider component once | כבר ב-product | ‏#212 | 96% |
 | #200 | fix(permission): ship android.safetycenter so the Play Store survives package  | כבר ב-product | ‏#212 (20 קבצים חדשים) | 100% |
-| #195 | ci: cut GITHUB_TOKEN REST calls and wait for quota resets instead of failing | נעיצות ותשתית CI | ‏#199 לקבצים החדשים. מה שנשאר: נעיצות מקורות, ושינויים צרים בקריאות ה-API של ה-CI | 88% |
+| #195 | ci: cut GITHUB_TOKEN REST calls and wait for quota resets instead of failing | נעיצות ותשתית CI | ‏#199 לקבצים החדשים. מה שנשאר: נעיצות מקורות, ושינויים צרים בקריאות ה-API של ה-CI. **הבדל שלא צוין (נבדק ב-01.12):** תקציב ההמתנה לאיפוס מכסה במועמד הוא 61 דקות (`tools/ci/github_read.py`), ו-#195 קבע 15 דקות | 88% |
 | #192 | ci: recover stuck automerge gates; make the legacy QA gate optional once the A | נעיצות ותשתית CI | ‏#213 ו-#215. אצלנו הבוט האוטומטי כבוי ממילא | 89% |
 | #163 | Implement Wi-Fi channel and blocking option value contracts (A02) | כבר ב-product | ‏#214 | 100% |
 | #159 | Implement Wi-Fi Direct discovery and USD value contracts (A02) | כבר ב-product | ‏#154, ‏#214, ‏#144 | 100% |
@@ -86,9 +86,9 @@
 | #94 | media: preserve MediaCodec output surface timestamps (M18) | כבר ב-product | ‏#218 | 95% |
 | #71 | feat(saf): implement Storage Access Framework (SAF) and Tree URI provider (F13 | כבר ב-product | ‏#72 (28 קבצים חדשים). ב-product: `DocumentsStorageProvider`, ‏`UriGrants`, ‏`IntentChooser` | 98% |
 | #70 | feat(security): implement per-package identity and UID isolation (F07) | כבר ב-product | ‏#72. ב-product: `PackageUids`, ‏`CallerIdentity` | 97% |
-| #68 | compat: implement POSIX pipe semantics, O_NONBLOCK, backpressure and epoll rea | הוחלף במימוש אחר | מימוש חלופי ל-pipe (`pipe.cc`). ב-product כבר יש `pipe_io.cc` עם PIPE_BUF, ‏O_NONBLOCK ולחץ חוזר (נכנס עם #118), ועם בדיקות. שני מימושים היו מתנגשים ב-`epoll.cc`, ‏`fd.cc`, ‏`system.cc` ו-`unistd.cc` | 0% |
+| #68 | compat: implement POSIX pipe semantics, O_NONBLOCK, backpressure and epoll rea | הוחלף במימוש אחר | מימוש חלופי ל-pipe (`pipe.cc`). ב-product כבר יש `pipe_io.cc` עם PIPE_BUF, ‏O_NONBLOCK ולחץ חוזר (נכנס עם #118), ועם בדיקות. שני מימושים היו מתנגשים ב-`epoll.cc`, ‏`fd.cc`, ‏`system.cc` ו-`unistd.cc`. **הבדל שלא צוין (נבדק ב-01.12):** ‏#68 מעלה SIGPIPE לפני EPIPE בכתיבה לצינור שנסגר, ובמועמד SIGPIPE לא מועלה בשום מקום ב-`compat/` (יש רק `#define` ב-`signal.h` והערה ב-`socket.cc:463`). לא נכנס לתור, והפער נרשם | 0% |
 | #67 | feat(server): enforce Android 10+ clipboard focus and default IME contract (F3 | כבר ב-product | ‏#213 ו-#72. ב-product: `AppOpsService`, ‏`AppOpsModeStore` | 96% |
-| #54 | Camera/sensor check scanning support and Bionic REG_NEWLINE/escape fixes | הוחלף במימוש אחר | ‏#487 ו-#121. מקור התמונה של המצלמה קיים כ-`CameraSourceService` ו-`CameraImageSource`. ‏`REG_NEWLINE` כבר ב-`posix_regex.h` | 19% |
+| #54 | Camera/sensor check scanning support and Bionic REG_NEWLINE/escape fixes | הוחלף במימוש אחר | ‏#487 ו-#121. מקור התמונה של המצלמה קיים כ-`CameraSourceService` ו-`CameraImageSource`. ‏`REG_NEWLINE` כבר ב-`posix_regex.h`. **לא נלקח, בצדק (נבדק ב-01.12):** ‏#54 מזריק `GESHER_SENSOR_TEST=1` אוטומטית לאפליקציות אמיתיות, כלומר חיישנים מדומים (תאוצה ואור) במקום חיישנים אמיתיים. במועמד זה מתג בדיקה מפורש בלבד (`compat/devices/sensors.cc`, `docs/devices.md`) | 19% |
 
 ## מה לא נבדק
 
