@@ -1,5 +1,5 @@
 diff --git a/compat/bionic/posix_bionic.cc b/compat/bionic/posix_bionic.cc
-index 119e9653..1f3394e9 100644
+index 9bba996ed..d2217d014 100644
 --- a/compat/bionic/posix_bionic.cc
 +++ b/compat/bionic/posix_bionic.cc
 @@ -228,6 +228,56 @@ using SysvDirCompare = int(BIONIC_SYSV*)(const BionicDirent**, const BionicDiren

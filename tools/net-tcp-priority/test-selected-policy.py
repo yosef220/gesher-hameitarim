@@ -566,6 +566,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'scandir-stable-sort':'b811c66a514a8097e5572f0abe6a5732bd0f1f8be0883f89cfd3dcd060558281',
  'memrchr':'6a6496de01db8dc76612d077568946eaaaf3dc8c8ebd6c663c57d62ad1a2fc74',
  'child-cpu-accounting':'b9b3d607b67cfa2dc794ee0953c4956630aa7b6bd59d3382c02a9ad5f4010b92',
  'snprintf-bounds':'11e5279bd16215f09da52fe05224435e65699bce1a6fbd0794342dee4b3b6c9c',
@@ -712,8 +713,18 @@ def preceding_child_cpu_sources():return preceding_qualified_layer(CHILD_CPU_LAY
 # #413 ו-#430 (ביצועים בספריית ה-bionic של POSIX) משנים את compat/bionic/posix_bionic.cc, שקבלת ה-OFD נועצת. הקבלה חושבה מחדש
 # ב-#256 כך שהגיבוב כולל את מעבר ה-FIFO שלו (Mkfifo), ולכן השכבות האלה מצביעות על הבייטים של המועמד ולא על הקומיטים של ה-PRs
 # ב-upstream (הם קדמו ל-#256). הן מתהפכות לפני קבלת ה-OFD, ובדיקת הגיבוב שלה על posix_bionic.cc נשארת כמו שהיתה.
-POSIX_BIONIC_STACK=('memrchr',)
+POSIX_BIONIC_STACK=('scandir-stable-sort','memrchr')
 POSIX_BIONIC_CONTROLS={
+ 'scandir-stable-sort':[
+  ('compat/bionic/posix_bionic.cc',b'to[out] = compare(&x, &y) <= 0',b'to[out] = compare(&x, &y) < 0'),
+  ('compat/bionic/posix_bionic.cc',b'if (scratch == nullptr) return false;',b'if (scratch == nullptr) return true;'),
+  ('compat/bionic/posix_bionic.cc',b'size_t remaining_swaps = count * 8;',b'size_t remaining_swaps = count * 9;'),
+  ('compat/bionic/posix_bionic.cc',b'std::free(scratch);',b'(void)scratch;'),
+  ('compat/bionic/posix_bionic.cc',b'E("scandir", Scandir);',b'E("scandir", ScandirWrong);'),
+  # שורות של שכבות קודמות (‏memrchr של #413, ‏mkfifo של #256) אינן חלק מהשכבה, והן נשמרות בגיבוב של הקצה הקודם.
+  ('compat/bionic/posix_bionic.cc',b'  while (n >= sizeof(uint64_t)) {',b'  while (n > 0) {'),
+  ('compat/bionic/posix_bionic.cc',b'return mkfifo(path, static_cast<mode_t>(mode));',b'return 0;'),
+ ],
  'memrchr':[
   ('compat/bionic/posix_bionic.cc',b'if (n > buf_size) FortifyFailure("memrchr");',b'if (n > buf_size + 1) FortifyFailure("memrchr");'),
   ('compat/bionic/posix_bionic.cc',b'  while (n >= sizeof(uint64_t)) {',b'  while (n > 0) {'),
@@ -1059,6 +1070,9 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת scandir-stable-sort (#430).
+  ('tools/net-tcp-priority/qualified/scandir-stable-sort-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/scandir-stable-sort-source.patch',b'@@',b'@x'),
   # שכבת memrchr (#413).
   *[(path,before,after) for layer in POSIX_BIONIC_STACK for path,before,after in POSIX_BIONIC_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/memrchr-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
