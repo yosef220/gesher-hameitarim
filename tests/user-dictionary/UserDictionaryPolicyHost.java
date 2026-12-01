@@ -192,7 +192,7 @@ public final class UserDictionaryPolicyHost {
                 "Global provider enumeration follows the supported calling user"));
         check(pm.remove(UserDictionaryProvider.PACKAGE) == null && pm.getProviderInfo(component, 0, 0) != null,
                 "Ordinary registry removal cannot retire built-in provider");
-        PackageVisibility visibility = new PackageVisibility(Collections.emptyMap(), false, false, false, action -> false);
+        PackageVisibility visibility = new PackageVisibility(Collections.emptyMap(), false, action -> false);
         check(visibility.contains(UserDictionaryProvider.PACKAGE)
                 && visibility.canSee(app.uid, UserDictionaryProvider.PACKAGE)
                 && !visibility.canSee(10042, UserDictionaryProvider.PACKAGE),
