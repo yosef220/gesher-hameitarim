@@ -63,16 +63,46 @@ int main() {
   RECT warmup{0,0,240,40};
   view::DrawBackBar(dc,warmup,2); // Initialize GDI stock objects before the census.
   DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
-  for (int height : {40,60,80}) for (int state : {0,1,2}) {
-    RECT bar{0,0,240,height};
-    for (int i=0;i<100;++i) view::DrawBackBar(dc,bar,state);
-    Check(GetPixel(dc,1,1)==RGB(0x20,0x20,0x20),"bar background");
-    COLORREF center=state==2 ? RGB(0x55,0x55,0x55) : state==1 ? RGB(0x3a,0x3a,0x3a) : RGB(0x20,0x20,0x20);
-    Check(GetPixel(dc,120,height/2)==center,"idle/hot/pressed center");
-    bool triangle=false;
-    for(int y=0;y<height;++y) for(int x=100;x<140;++x)
-      if(GetPixel(dc,x,y)==RGB(0xe8,0xe8,0xe8)) triangle=true;
-    Check(triangle,"Back triangle drawn");
+  // גשר המיתרים: הצבעים הם הטוקנים של מיתר (בהיר, כהה) או צבעי המערכת (ניגודיות גבוהה). הבדיקה
+  // מקבלת את המראה במפורש, ולכן לא תלויה בהגדרות של המכונה שמריצה אותה.
+  const view::FrameLook looks[] = {{false, false}, {true, false}, {false, true}};
+  for (const view::FrameLook& look : looks) {
+    const view::BackBarPalette c = view::BackBarColors(look);
+    for (int height : {40,60,80}) for (int state : {0,1,2}) {
+      RECT bar{0,0,240,height};
+      for (int i=0;i<100;++i) view::DrawBackBar(dc,bar,state,look);
+      Check(GetPixel(dc,1,height/2)==c.fill,"bar background");
+      Check(GetPixel(dc,1,0)==c.line,"top line separates the bar from the app");
+      const COLORREF center=state==2 ? c.pressed_fill : state==1 ? c.hot_fill : c.fill;
+      Check(GetPixel(dc,120,height/2)==center,"idle/hot/pressed center");
+      const int radius = height*2/5, cy = height/2;
+      bool ring=false, triangle=false;
+      for(int x=120-radius-2;x<=120-radius+2;++x) if(GetPixel(dc,x,cy)==c.ring) ring=true;
+      Check(ring == (state != 0),"ring only while hot or pressed");
+      const COLORREF icon = state==2 ? c.pressed_icon : c.icon;
+      for(int y=0;y<height;++y) for(int x=100;x<140;++x)
+        if(GetPixel(dc,x,y)==icon) triangle=true;
+      Check(triangle,"Back triangle drawn");
+    }
+  }
+  {
+    const view::BackBarPalette light = view::BackBarColors({false, false});
+    const view::BackBarPalette dark = view::BackBarColors({true, false});
+    const view::BackBarPalette contrast = view::BackBarColors({false, true});
+    Check(light.fill == GESHER_SURFACE_LIGHT && dark.fill == GESHER_SURFACE_DARK, "bar uses the surface token");
+    Check(light.icon == GESHER_INK_LIGHT && dark.icon == GESHER_INK_DARK, "icon uses the ink token");
+    Check(light.pressed_fill == GESHER_SELECTION_LIGHT && dark.pressed_fill == GESHER_SELECTION_DARK, "pressed uses the selection token");
+    Check(contrast.fill == GetSysColor(COLOR_WINDOW) && contrast.icon == GetSysColor(COLOR_WINDOWTEXT)
+          && contrast.pressed_fill == GetSysColor(COLOR_HIGHLIGHT)
+          && contrast.pressed_icon == GetSysColor(COLOR_HIGHLIGHTTEXT), "high contrast uses system colors only");
+    Check(view::IsThemeSettingChange(SPI_SETHIGHCONTRAST, 0), "high contrast change is a theme change");
+    Check(view::IsThemeSettingChange(0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet")), "color set change is a theme change");
+    Check(!view::IsThemeSettingChange(0, reinterpret_cast<LPARAM>(L"Environment")), "other setting changes are ignored");
+    Check(!view::IsThemeSettingChange(0, 0), "no parameter is not a theme change");
+    view::RefreshFrameLook();
+    const view::FrameLook now = view::CurrentFrameLook();
+    Check(now.dark == view::ReadFrameLook().dark && now.high_contrast == view::ReadFrameLook().high_contrast,
+          "cached look matches the system after a refresh");
   }
   Check(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)==before,"paint releases GDI objects");
   SelectObject(dc,old); DeleteObject(bitmap); DeleteDC(dc);

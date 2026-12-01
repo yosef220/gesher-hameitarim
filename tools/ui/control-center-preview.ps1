@@ -233,7 +233,8 @@ foreach ($theme in 'light', 'dark') {
 
         $dialog = New-PanelView 'message' @{ PanelFlowDirection = $flow; PanelMessageSymbol = '!' }
         try {
-            $dialog.FindName('DialogMessage').Text = Get-GesherText 'cp_install_failed' @('example.apk')
+            # כמו Install-PanelApk: שורת הכשל ואחריה הסיבה מהמפעיל (כאן: אפליקציה שיש בה רק קוד ל-armeabi-v7a)
+            $dialog.FindName('DialogMessage').Text = (Get-GesherText 'cp_install_failed' @('example.apk')) + "`n`n" + (Get-GesherText 'install_no_matching_abis' @('example.apk', 'armeabi-v7a'))
             $dialog.FindName('BtnOk').Content = Get-GesherText 'cp_dialog_ok'
             $dialog.Resources['PanelBadgeBackground'] = Get-PanelBrush $dialog 'Danger'
             $dialog.Resources['PanelBadgeForeground'] = Get-PanelBrush $dialog 'OnDanger'

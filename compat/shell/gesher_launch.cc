@@ -210,7 +210,7 @@ void ShowLaunchFailure(const std::wstring& reason) {
   else text = formatted;
   GesherHostPrompt(GesherUiText(language, "brand"), text.c_str(),
                    GesherUiText(language, "cp_dialog_ok"), nullptr,
-                   GesherUiRtl(language), nullptr);
+                   GesherUiRtl(language), nullptr, MB_ICONERROR);
 }
 
 // A failing app starts this short-lived host process rather than waiting inside
@@ -237,7 +237,7 @@ int ShowAppCrash(int argc, LPWSTR* argv) {
   }
   GesherHostPrompt(GesherUiText(language, "brand"), message.c_str(),
                    GesherUiText(language, "cp_dialog_ok"), nullptr,
-                   GesherUiRtl(language), nullptr);
+                   GesherUiRtl(language), nullptr, MB_ICONERROR);
   return 0;
 }
 
@@ -518,7 +518,7 @@ bool ConfirmPackageInstall(const std::wstring& here) {
   return GesherHostPrompt(GesherUiText(language, "brand"), text.c_str(),
                           GesherUiText(language, "launch_install_yes"),
                           GesherUiText(language, "launch_install_no"),
-                          GesherUiRtl(language), nullptr) != FALSE;
+                          GesherUiRtl(language), nullptr, MB_ICONQUESTION) != FALSE;
 }
 
 // shell32's SHGetPropertyStoreForWindow, looked up when first used.
