@@ -564,6 +564,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'stdio-scan':'674e24d5f73d8b485e20157a9fb309d7688b60797d918d73e7cd3ade95a7dbe7',
  'stdio-line':'166869e5c2ed20f435dc08fbebbed504de3fa209be1f1d2d6d1cfbdf276652f1',
 }
 def preceding_qualified_layer(name,current):
@@ -627,8 +628,14 @@ def stacked_layer_controls(stack,controls):
  return count
 # שכבות ה-stdio, מהחדשה (שמתהפכת ראשונה) לישנה. הן מחזירות את קבצי stdio לבייטים שהשכבה של PR73 (shared-stdio)
 # ושל קבלת ה-OFD מצפות להם, ולכן הן נכנסות לפני שני אלה.
-STDIO_STACK=('stdio-line',)
+STDIO_STACK=('stdio-scan','stdio-line')
 STDIO_STACK_CONTROLS={
+ 'stdio-scan':[
+  ('compat/posix/src/stdio_output.cc',b'thread_local State* scanning_stream = nullptr;',b'State* scanning_stream = nullptr;'),
+  ('compat/posix/src/stdio_output.cc',b'scanning_stream->stream == stream && scanning_stream->live',b'true'),
+  ('compat/posix/src/stdio_output.cc',b'scanning_stream = static_cast<ScanScope*>(raw)->previous_;',b'scanning_stream = nullptr;'),
+  ('compat/posix/src/stdio_output.cc',b'  int fd = -1;',b'  int fd = 0;'),
+ ],
  'stdio-line':[
   ('compat/bionic/stdio_bionic.cc',b'line != nullptr && n != nullptr && Orient(fp, -1)',b'Orient(fp, -1)'),
   ('compat/posix/include/gesher/stdio.h',b'int delimiter, FILE* stream,\n                      bool unlocked = false);',b'int delimiter, FILE* stream,\n                      bool unlocked = true);'),
@@ -975,6 +982,9 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת stdio-scan (#352).
+  ('tools/net-tcp-priority/qualified/stdio-scan-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/stdio-scan-source.patch',b'@@',b'@x'),
  ]
  def memfd_lease_repin(name,data):
   # Refresh only the receipt's digest of the mutated file (and the receipt's

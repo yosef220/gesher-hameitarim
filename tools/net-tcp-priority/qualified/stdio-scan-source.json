@@ -1,17 +1,13 @@
 {
-  "baseline": "d38b5549dc3963f8d491e9205f9b2743bb6d3745",
+  "native_runtime_approval": false,
+  "patch_sha256": "e42418917af71a0e4c8851f35cd6b2cd309277ec44494fe9a9107fb0d47c5a34",
   "paths": [
     "compat/posix/src/stdio_output.cc"
   ],
-  "patch_sha256": "cc2459ed87595dc027fe2818e808fe22741bb059154127f3f2be65b788f168c8",
   "previous_sha256": {
-    "compat/posix/src/stdio_output.cc": "7ed987581cbb4b8449293235d0b0fafa8fd6725b06820a97c23924bff949ba97"
+    "compat/posix/src/stdio_output.cc": "4a82b1d38908aee96ab6e058ac8a4131705f37045e76781a8ef47de328ffb4e2"
   },
   "source_sha256": {
-    "compat/posix/src/stdio_output.cc": "be072ca4a7d45cd6d7b89b60313c50b12a3553af86506a3f24fb573676277c5d"
-  },
-  "contract_evidence": [
-    "docs/research/stdio-formatted-input-2026-11-23.md"
-  ],
-  "native_runtime_approval": false
+    "compat/posix/src/stdio_output.cc": "b19de754ba6bf99c122c2ce66418777111ffa3a4e19062a21a3da2145c7d2979"
+  }
 }
