@@ -526,6 +526,8 @@ def preceding_appcontainer_identity_sources(netlink):
    # שכבת map_files של procfs.cc (גל 6, פריט 11) מונחת מעל שכבת הזהות הזאת: היא מתהפכת
    # קודם, כדי לחזור לבתים שהגיבוב של שכבת הזהות מאמת.
    if path=='compat/posix/src/procfs.cc':source=preceding_procfs_source(source)
+   # שכבת #296 (native-fence-receive) מונחת מעל שכבת הזהות על unix_rights.cc: מתהפכת קודם.
+   if path=='compat/posix/src/unix_rights.cc':source=preceding_native_fence_sources({path:source})[path]
    assert hashlib.sha256(source).hexdigest()==digest,path
    (work/path).parent.mkdir(parents=True,exist_ok=True)
    (work/path).write_bytes(source)
@@ -568,6 +570,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'native-fence-receive':'720d2454fe777ff09d4bc43e12f2d51b71a85bd58bd9c7f77a05e7103decc32c',
  'binder-output':'a5fdaa3760fad891985e8f311e6d0bdcf82cb32b2dbe6926642431abe7077f2b',
  'scandir-stable-sort':'b811c66a514a8097e5572f0abe6a5732bd0f1f8be0883f89cfd3dcd060558281',
  'memrchr':'6a6496de01db8dc76612d077568946eaaaf3dc8c8ebd6c663c57d62ad1a2fc74',
@@ -751,6 +754,21 @@ BINDER_OUTPUT_CONTROLS={
  ],
 }
 def preceding_binder_output_sources():return preceding_qualified_layer(BINDER_OUTPUT_LAYER,{})
+# #296 (דגלי המקבל של SCM_RIGHTS בגדרות native) משנה את unix_rights.cc, שנעוץ בשכבת הזהות ובקבלת ה-OFD, ואת native_fence.cc ו-
+# native_fence_internal.h שאינם נעוצים בשכבה אחרת. השכבה מתהפכת בתוך preceding_appcontainer_identity_sources לפני בדיקת הגיבוב של
+# שכבת הזהות על unix_rights.cc, באותו אופן ששכבת map_files של procfs.cc מתהפכת שם.
+NATIVE_FENCE_LAYER='native-fence-receive'
+NATIVE_FENCE_CONTROLS={
+ NATIVE_FENCE_LAYER:[
+  ('compat/posix/src/unix_rights.cc',b'AdoptNativeFence(h, metadata, close_on_exec)',b'AdoptNativeFence(h, metadata, true)'),
+  ('compat/posix/src/native_fence_internal.h',b'bool close_on_exec = true',b'bool close_on_exec = false'),
+  ('compat/posix/src/native_fence.cc',b'if (!close_on_exec &&',b'if (close_on_exec &&'),
+  ('compat/posix/src/native_fence.cc',b'CloseUnpublishedDuplicate(fd);',b'_close(fd);'),
+  ('compat/posix/src/native_fence.cc',b'Register(result, close_on_exec)',b'Register(result)'),
+  ('compat/posix/src/native_fence.cc',b'completed->metadata = kTransferredCompletedFence;',b'completed->metadata = 5;'),
+ ],
+}
+def preceding_native_fence_sources(current):return preceding_qualified_layer(NATIVE_FENCE_LAYER,current)
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -1085,6 +1103,10 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת native-fence-receive (#296).
+  *[(path,before,after) for path,before,after in NATIVE_FENCE_CONTROLS[NATIVE_FENCE_LAYER]],
+  ('tools/net-tcp-priority/qualified/native-fence-receive-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/native-fence-receive-source.patch',b'@@',b'@x'),
   # שכבת binder-output (#361).
   *[(path,before,after) for path,before,after in BINDER_OUTPUT_CONTROLS[BINDER_OUTPUT_LAYER]],
   ('tools/net-tcp-priority/qualified/binder-output-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
@@ -1157,9 +1179,11 @@ def transition_negative_controls():
     message=str(rejected)
     assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=name,(name,message)
  repinned_stacked=(stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
-                  +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS)+stacked_layer_controls((BINDER_OUTPUT_LAYER,),BINDER_OUTPUT_CONTROLS))
+                  +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS)+stacked_layer_controls((BINDER_OUTPUT_LAYER,),BINDER_OUTPUT_CONTROLS)
+                  +stacked_layer_controls((NATIVE_FENCE_LAYER,),NATIVE_FENCE_CONTROLS))
  receipt_controls=(stacked_layer_receipt_controls(STDIO_STACK)+stacked_layer_receipt_controls((CHILD_CPU_LAYER,))
-                   +stacked_layer_receipt_controls(POSIX_BIONIC_STACK)+stacked_layer_receipt_controls((BINDER_OUTPUT_LAYER,)))
+                   +stacked_layer_receipt_controls(POSIX_BIONIC_STACK)+stacked_layer_receipt_controls((BINDER_OUTPUT_LAYER,))
+                   +stacked_layer_receipt_controls((NATIVE_FENCE_LAYER,)))
  print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked)+' stacked_layer_receipt_controls='+str(receipt_controls))
 if __name__=='__main__':
  import sys

@@ -1,8 +1,8 @@
 diff --git a/compat/posix/src/native_fence.cc b/compat/posix/src/native_fence.cc
-index c3acfbf3b1..b2d9f18c29 100644
+index faa11f76a..ab41527fe 100644
 --- a/compat/posix/src/native_fence.cc
 +++ b/compat/posix/src/native_fence.cc
-@@ -119,11 +119,22 @@ void RetainUntilComplete(const std::shared_ptr<NativeFence>& fence) {
+@@ -134,11 +134,22 @@ void RetainUntilComplete(const std::shared_ptr<NativeFence>& fence) {
    }
  }
  
@@ -26,7 +26,7 @@ index c3acfbf3b1..b2d9f18c29 100644
    std::lock_guard<std::mutex> lock(Fences().mutex);
    Fences().slots[fd] = fence;
    Mark(fd, true);
-@@ -283,7 +294,7 @@ bool TransferNativeFence(int fd, uintptr_t* handle, uint64_t* metadata,
+@@ -300,7 +311,7 @@ bool TransferNativeFence(int fd, uintptr_t* handle, uint64_t* metadata,
    return true;
  }
  
@@ -35,7 +35,7 @@ index c3acfbf3b1..b2d9f18c29 100644
    auto result = MakeFence();
    if (!result) { CloseHandle(owned); return -1; }
    if (metadata == kTransferredCompletedFence) {
-@@ -295,7 +306,7 @@ int AdoptNativeFence(HANDLE owned, uint64_t metadata) {
+@@ -315,7 +326,7 @@ int AdoptNativeFence(HANDLE owned, uint64_t metadata) {
      return errno = EINVAL, -1;
    }
    result->metadata = metadata;
@@ -43,12 +43,12 @@ index c3acfbf3b1..b2d9f18c29 100644
 +  return Register(result, close_on_exec);
  }
  
- short PollNativeFence(const std::shared_ptr<NativeFence>& fence, short events, HANDLE* wake) {
+ bool SyncFileIoctl(int fd, unsigned long request, void* argument, int* result) {
 diff --git a/compat/posix/src/native_fence_internal.h b/compat/posix/src/native_fence_internal.h
-index 5aa0ef3e30..5d25ce71fb 100644
+index 9c7bcc43e..4c11153c8 100644
 --- a/compat/posix/src/native_fence_internal.h
 +++ b/compat/posix/src/native_fence_internal.h
-@@ -12,6 +12,8 @@ void ForgetNativeFence(int fd);
+@@ -12,7 +12,9 @@ void ForgetNativeFence(int fd);
  void DupNativeFence(int from, int to);
  bool TransferNativeFence(int fd, uintptr_t* handle, uint64_t* metadata,
                           std::shared_ptr<NativeFence>* retained = nullptr);
@@ -56,13 +56,14 @@ index 5aa0ef3e30..5d25ce71fb 100644
 +// Consumes owned on every outcome. Binder keeps the default; SCM_RIGHTS
 +// supplies the receiving message's MSG_CMSG_CLOEXEC choice explicitly.
 +int AdoptNativeFence(HANDLE owned, uint64_t metadata, bool close_on_exec = true);
- short PollNativeFence(const std::shared_ptr<NativeFence>& fence, short events, HANDLE* wake);
- }  // namespace gesher
+ // Linux's sync_file ioctls on a native fence fd (<linux/sync_file.h>):
+ // SYNC_IOC_FILE_INFO; others fail with ENOTTY. False: fd is not a native fence.
+ bool SyncFileIoctl(int fd, unsigned long request, void* argument, int* result);
 diff --git a/compat/posix/src/unix_rights.cc b/compat/posix/src/unix_rights.cc
-index a6ccdf7772..9adb8023e5 100644
+index e19120084..9a8a490b6 100644
 --- a/compat/posix/src/unix_rights.cc
 +++ b/compat/posix/src/unix_rights.cc
-@@ -182,7 +182,7 @@ bool ReadDelivered(Reply& reply, std::vector<int>* fds, bool adopt, bool close_o
+@@ -192,7 +192,7 @@ bool ReadDelivered(Reply& reply, std::vector<int>* fds, bool adopt, bool close_o
      } else if (fence) {
        // Adoption consumes the handle and admits only an immutable, signaled,
        // read-only Gesher completion event (native_fence.cc).
