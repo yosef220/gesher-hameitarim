@@ -402,7 +402,9 @@ final class ContentProviders {
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
         }
-        if (UserDictionaryProvider.AUTHORITY.equals(name)) {
+        // A confined cohost process hosts no built-in dictionary (no identity ledger, no
+        // system directory): the authority stays unknown there, as on a device without it.
+        if (UserDictionaryProvider.AUTHORITY.equals(name) && !mPm.isCohost()) {
             return mUserDictionary.holder();
         }
         if (DocumentsStorageProvider.AUTHORITY.equals(name)) {

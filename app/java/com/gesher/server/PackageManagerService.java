@@ -244,8 +244,10 @@ public final class PackageManagerService extends IPackageManager.Default {
                 identity.accept();
             }
         }
-        // Reserve the hosted identity outside the ordinary package admission lock.
-        UserDictionaryProvider.uid();
+        // Reserve the hosted identity outside the ordinary package admission lock. A confined
+        // cohost process opens no persistent identity ledger (see the cohost branch above),
+        // so it hosts no built-in dictionary.
+        if (userDictionaryHosted()) UserDictionaryProvider.uid();
         mPermissions.initializePackages();
     }
 
@@ -729,7 +731,7 @@ public final class PackageManagerService extends IPackageManager.Default {
         for (String removing : mRemoving.keySet()) packages.remove(removing);
         ApkPackage caller = packages.get(source);
         if (caller == null) return false;
-        PackageVisibility visibility = new PackageVisibility(packages, false,
+        PackageVisibility visibility = new PackageVisibility(packages, false, userDictionaryHosted(),
                 mPermissions::isDeclaredProtectedBroadcast);
         // Package admission assigns isolated or authenticated shared identities
         // in both signature-spoofing modes.
@@ -759,7 +761,8 @@ public final class PackageManagerService extends IPackageManager.Default {
     /** The provider with authority {@code authority} (one of its authorities), or null. */
     synchronized ProviderInfo provider(String authority, long flags) {
         if (UserDictionaryProvider.AUTHORITY.equals(authority)) {
-            return UserDictionaryProvider.matchesProviderFlags(flags) ? UserDictionaryProvider.providerInfo() : null;
+            return userDictionaryHosted() && UserDictionaryProvider.matchesProviderFlags(flags)
+                    ? UserDictionaryProvider.providerInfo() : null;
         }
         for (ApkPackage p : providerPackages(authority)) {
             if (isRemovalPending(p.packageName)) continue;
@@ -895,7 +898,7 @@ public final class PackageManagerService extends IPackageManager.Default {
         }
         PackageVisibility visibility = packageVisibility();
         if (metaDataKey == null) {
-            addSystemProvider(result, UserDictionaryProvider.providerInfo(),
+            addSystemProvider(result, userDictionaryHosted() ? UserDictionaryProvider.providerInfo() : null,
                     visibility, callingUid, processName, uid, flags);
             addSystemProvider(result, hostedProvider(DocumentsStorageProvider.AUTHORITY),
                     visibility, callingUid, processName, uid, flags);
@@ -1766,7 +1769,8 @@ public final class PackageManagerService extends IPackageManager.Default {
         if (uid == android.os.Process.SHELL_UID) {
             return sharedUidName("android.uid.shell", uid, bulk);
         }
-        if (uid >= android.os.Process.FIRST_APPLICATION_UID && uid == UserDictionaryProvider.uid()) {
+        if (uid >= android.os.Process.FIRST_APPLICATION_UID && userDictionaryHosted()
+                && uid == UserDictionaryProvider.uid()) {
             return userDictionaryVisible() ? sharedUidName(UserDictionaryProvider.SHARED_USER, uid, bulk) : null;
         }
         for (ApkPackage pkg : mPackages.values()) {
@@ -1787,7 +1791,8 @@ public final class PackageManagerService extends IPackageManager.Default {
     public String[] getPackagesForUid(int uid) {
         if (uid == android.os.Process.SYSTEM_UID) return new String[] {"android"};
         if (uid == android.os.Process.SHELL_UID) return new String[] {"com.android.shell"};
-        if (uid >= android.os.Process.FIRST_APPLICATION_UID && uid == UserDictionaryProvider.uid()) {
+        if (uid >= android.os.Process.FIRST_APPLICATION_UID && userDictionaryHosted()
+                && uid == UserDictionaryProvider.uid()) {
             return userDictionaryVisible() ? new String[] {UserDictionaryProvider.PACKAGE} : null;
         }
         List<String> result = new ArrayList<>();
@@ -1854,8 +1859,15 @@ public final class PackageManagerService extends IPackageManager.Default {
         return visible ? visibility.apk(packageName) : null;
     }
 
+    /**
+     * The built-in dictionary's identity comes from the persistent identity ledger, which a
+     * confined cohost process never opens, so only a full device or a standalone process hosts it.
+     */
+    private boolean userDictionaryHosted() { return !mCohost; }
+
     private boolean userDictionaryVisible() {
-        return packageVisibility().canSee(Binder.getCallingUid(), UserDictionaryProvider.PACKAGE);
+        return userDictionaryHosted()
+                && packageVisibility().canSee(Binder.getCallingUid(), UserDictionaryProvider.PACKAGE);
     }
 
     /** Shared installed visibility snapshot for provider enumeration and package queries. */
@@ -1868,7 +1880,7 @@ public final class PackageManagerService extends IPackageManager.Default {
             browser = !mPackages.containsKey(BrowserPackageSupport.PACKAGE)
                     && !mRemoving.containsKey(BrowserPackageSupport.PACKAGE);
         }
-        return new PackageVisibility(packages, browser,
+        return new PackageVisibility(packages, browser, userDictionaryHosted(),
                 mPermissions::isDeclaredProtectedBroadcast);
     }
 
