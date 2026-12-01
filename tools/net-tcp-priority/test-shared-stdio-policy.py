@@ -28,7 +28,8 @@ read_bytes = Path.read_bytes
 manifest = json.loads((ROOT / MANIFEST).read_bytes())
 transition_patch = (ROOT / PATCH).read_bytes()
 checks = 0
-normalized = policy.preceding_composed_stdio_sources()
+# הבייטים של קבצי stdio אחרי שהשכבות המוערמות (#337 ואילך) הוחזרו: אלה הבייטים ש-PR73 מקבל.
+normalized = policy.preceding_stdio_sources()
 shared_input = {name: normalized[name] if name in normalized else read_bytes(ROOT / name)
                 for name in manifest["paths"]}
 
@@ -57,6 +58,8 @@ def rejected(label, changes, expected, repinned_manifest=None, normalized_bounda
             contextlib.redirect_stdout(io.StringIO()):
         try:
             if normalized_boundary:
+                # השכבות המוערמות דוחות קודם כל שינוי בקובץ הנוכחי, ולכן הבקרה על PR73 עצמה נבדקת
+                # ישירות על הבייטים המנורמלים, שהם הקלט האמיתי שלו.
                 qualification = json.loads(read_bytes(ROOT / (FOLDER + "ofd-stream-source.json")))
                 current = dict(shared_input)
                 current.update({name: data for name, data in changes.items() if name in current})
@@ -89,14 +92,14 @@ for name in ("compat/bionic/stdio_bionic.cc", "compat/posix/include/gesher/stdio
     mutated = (ROOT / name).read_bytes() + b'\n#include "unqualified_stream_owner.h"\n'
     changed = copy.deepcopy(manifest)
     changed["after_sha256"][name] = sha(mutated)
-    if name in policy.COMPOSED_STDIO_PATHS:
-        rejected("an undeclared include through the full composed stdio transition: " + name,
+    if name in normalized:
+        rejected("an undeclared include through the full stacked stdio transition: " + name,
                  {name: mutated}, name, changed)
         mutated = normalized[name] + b'\n#include "unqualified_stream_owner.h"\n'
         changed["after_sha256"][name] = sha(mutated)
     rejected("an undeclared include even with a repinned endpoint: " + name,
              {name: mutated}, "shared-stdio reverse endpoint", changed,
-             normalized_boundary=name in policy.COMPOSED_STDIO_PATHS)
+             normalized_boundary=name in normalized)
 
 extra_path = "compat/posix/src/ofd.cc"
 changed = copy.deepcopy(manifest)

@@ -213,6 +213,13 @@ struct Entry {
 };
 }  // namespace procfs
 
+// system_linker.cc is not part of this fixture: no file, nothing mapped.
+namespace system_linker {
+inline constexpr char kPath[] = "/system/bin/linker64";
+static inline bool IsFile(const std::wstring&) { return false; }
+static inline void EnsureMapped() {}
+}  // namespace system_linker
+
 }  // namespace gesher
 
 static inline int memfd_create(const char* /*name*/, unsigned int /*flags*/) {
@@ -413,6 +420,21 @@ int main() {
 
   Check(Lookup(L"proc/self/fd", false).type == S_IFDIR, "Lookup /proc/self/fd is dir");
   Check(Lookup(L"proc/" + pid_w + L"/fd", false).type == S_IFDIR, "Lookup /proc/<pid>/fd is dir");
+  Check(Lookup(L"proc/self/map_files", false).type == S_IFDIR, "Lookup /proc/self/map_files is dir");
+  {
+    // Every file-backed mapping is a link named <start>-<end>, and reading the link names the file.
+    auto listing = Lookup(L"proc/self/map_files", true);
+    Check(!listing.entries.empty(), "/proc/self/map_files lists the process's mapped files");
+    if (!listing.entries.empty()) {
+      const std::string& first = listing.entries.front().name;
+      Check(first.find('-') != std::string::npos, "map_files entry is named <start>-<end>");
+      std::wstring link = L"proc/self/map_files/" + std::wstring(first.begin(), first.end());
+      Check(Lookup(link, false).type == S_IFLNK, "map_files entry is a link");
+      std::string target;
+      Check(ReadLink(link, &target) && !target.empty() && target[0] == '/', "map_files link names a path");
+    }
+    Check(Lookup(L"proc/self/map_files/0-1", false).type == 0, "unknown map_files name does not exist");
+  }
   Check(Lookup(L"proc/self/task", false).type == S_IFDIR, "Lookup /proc/self/task is dir");
   Check(Lookup(L"proc/" + pid_w + L"/task", false).type == S_IFDIR, "Lookup /proc/<pid>/task is dir");
   Check(Lookup(L"proc/self/exe", false).type == S_IFLNK, "Lookup /proc/self/exe is link");
