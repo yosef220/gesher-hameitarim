@@ -1,0 +1,22 @@
+// Copyright (C) 2026 The Gesher HaMeitarim Authors (גשר המיתרים); SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+package com.gesher.server;
+
+import java.util.function.BooleanSupplier;
+
+/**
+ * Host-only stand-in of the native boundary of DialRequests' default backend: nothing is
+ * shown and nothing is opened. The contracts inject their own backend, so this class only
+ * lets the unchanged production DialRequests compile.
+ */
+final class WindowsHost {
+    private WindowsHost() { }
+
+    static boolean confirmDial(String packageName, String number, int ownerPid,
+            BooleanSupplier active) {
+        return false;
+    }
+
+    static boolean openUrl(String url) {
+        return false;
+    }
+}
