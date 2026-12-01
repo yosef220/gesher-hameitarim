@@ -2,15 +2,17 @@
 // (docs/native-libs.md, ADR 0057): POSIX semaphores, scheduling parameters,
 // pthread spinlocks/barriers and the timed and attribute forms the core lacks,
 // resource usage, utime/utimes, clock_nanosleep, sysinfo, prctl, getrandom,
-// memfd_create, madvise, dup3, tgkill, flock and lockf, statfs, the xattr
+// memfd_create, madvise, dup3, flock and lockf, statfs, the xattr
 // family, the mount table and mount. Registered (from
 // RegisterExtra) before the core files, so their definitions win.
 
 #include "extra_bionic.h"
+#include "resource_usage.h"
 
 #include <gesher/bionic_shim.h>
 #include <gesher/elf_loader.h>
 #include <gesher/clocks.h>
+#include <gesher/ptrace_state.h>
 #include <gesher/xattr.h>
 
 #include <windows.h>
@@ -314,29 +316,24 @@ int BIONIC_SYSV BarrierattrDestroy(int*) { return 0; }
 int64_t FileTime100ns(FILETIME f) {
   return (static_cast<int64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime;
 }
-struct LinuxTimeval {
-  int64_t tv_sec, tv_usec;
-};
-struct LinuxRusage {
-  LinuxTimeval ru_utime, ru_stime;
-  int64_t ru_maxrss, ru_ixrss, ru_idrss, ru_isrss, ru_minflt, ru_majflt, ru_nswap, ru_inblock,
-      ru_oublock, ru_msgsnd, ru_msgrcv, ru_nsignals, ru_nvcsw, ru_nivcsw;
-};
-static_assert(sizeof(LinuxRusage) == 144, "struct rusage");
 LinuxTimeval Tv(int64_t t100) { return {t100 / 10000000, (t100 % 10000000) / 10}; }
 int BIONIC_SYSV Getrusage(int who, LinuxRusage* ru) {
-  if (ru == nullptr) return errno = kEFAULT, -1;
-  std::memset(ru, 0, sizeof(*ru));
-  FILETIME c, e, k, u;
-  if (who == 1) {  // RUSAGE_THREAD
-    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return errno = kEINVAL, -1;
-  } else if (who == 0) {  // RUSAGE_SELF
-    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return errno = kEINVAL, -1;
-  } else if (who == -1) {  // RUSAGE_CHILDREN: none tracked
+  if (who != -1 && who != 0 && who != 1) return errno = kEINVAL, -1;
+  if (!child_usage::Writable(ru, sizeof(*ru))) return errno = kEFAULT, -1;
+  if (who == -1) {
+    child_usage::Cpu cpu{};
+    DWORD error = child_usage::Snapshot(&cpu);
+    if (error) return errno = child_usage::LinuxError(error), -1;
+    ChildRusage(cpu, ru);
     return 0;
-  } else {
-    return errno = kEINVAL, -1;
   }
+  // The validated selector remaining here is THREAD or SELF. Make sampling
+  // exhaustive and publish nothing unless the selected OS query succeeds.
+  FILETIME c{}, e{}, k{}, u{};
+  BOOL sampled = who == 1 ? GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)
+                         : GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+  if (!sampled) return errno = kEINVAL, -1;
+  std::memset(ru, 0, sizeof(*ru));
   ru->ru_utime = Tv(FileTime100ns(u));
   ru->ru_stime = Tv(FileTime100ns(k));
   PROCESS_MEMORY_COUNTERS pmc;
@@ -351,11 +348,16 @@ struct LinuxTms {
 };
 int64_t BIONIC_SYSV Times(LinuxTms* t) {
   if (t != nullptr) {
+    if (!child_usage::Writable(t, sizeof(*t))) return errno = kEFAULT, -1;
+    child_usage::Cpu cpu{};
+    DWORD error = child_usage::Snapshot(&cpu);
+    if (error) return errno = child_usage::LinuxError(error), -1;
     FILETIME c, e, k, u;
-    GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u);
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return errno = EIO, -1;
     t->tms_utime = FileTime100ns(u) / 100000;  // clock ticks of 10 ms (_SC_CLK_TCK 100)
     t->tms_stime = FileTime100ns(k) / 100000;
-    t->tms_cutime = t->tms_cstime = 0;
+    t->tms_cutime = static_cast<int64_t>(cpu.user_100ns / 100000);
+    t->tms_cstime = static_cast<int64_t>(cpu.kernel_100ns / 100000);
   }
   return static_cast<int64_t>(GetTickCount64() / 10);
 }
@@ -541,8 +543,13 @@ int BIONIC_SYSV Prctl(int option, uint64_t a2, uint64_t, uint64_t, uint64_t) {
       return error == 0 ? 0 : (errno = error, -1);
     }
     case 3:   // PR_GET_DUMPABLE
-      return 1;
-    case 4:   // PR_SET_DUMPABLE
+      return gesher::ptrace::GetDumpable();
+    case 4:             // PR_SET_DUMPABLE
+    case 0x59616d61: {  // PR_SET_PTRACER (Yama; ADR 0093)
+      const int error =
+          option == 4 ? gesher::ptrace::SetDumpable(a2) : gesher::ptrace::SetPtracer(a2);
+      return error == 0 ? 0 : (errno = -error, -1);
+    }
     case 1:   // PR_SET_PDEATHSIG
     case 29:  // PR_SET_TIMERSLACK
     case 38:  // PR_SET_NO_NEW_PRIVS
@@ -618,12 +625,6 @@ int BIONIC_SYSV PosixMadvise(void*, size_t, int) { return 0; }
 int BIONIC_SYSV Dup3(int oldfd, int newfd, int flags) {
   return dup3(oldfd, newfd, flags);
 }
-int BIONIC_SYSV Tgkill(int, int tid, int sig) {
-  if (tid != static_cast<int>(GetCurrentThreadId())) return errno = kESRCH, -1;
-  static auto raise_fn = Shim<int(BIONIC_SYSV*)(int)>("raise");
-  return raise_fn != nullptr ? raise_fn(sig) : (errno = kENOSYS, -1);
-}
-int BIONIC_SYSV Tkill(int tid, int sig) { return Tgkill(0, tid, sig); }
 int BIONIC_SYSV Flock(int fd, int op) { return flock(fd, op); }
 // lockf shares fcntl's process-owned record locks. The production descriptor
 // path implements nonblocking operations; blocking F_SETLKW is not wired yet.
@@ -1133,8 +1134,6 @@ void RegisterExtraSys(SymbolTable& t) {
   E("munlockall", Munlockall);
   E("mincore", Mincore);
   E("dup3", Dup3);
-  E("tgkill", Tgkill);
-  E("tkill", Tkill);
   E("flock", Flock);
   E("lockf", Lockf);
   E("lockf64", Lockf);

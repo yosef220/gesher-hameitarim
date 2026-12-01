@@ -1,0 +1,13 @@
+{
+  "native_runtime_approval": false,
+  "patch_sha256": "1439f49ff0e9af5a7fc27791f1f55e0940d197ec7c53c24fcf830dc5ec40426a",
+  "paths": [
+    "compat/bionic/stdio_bionic.cc"
+  ],
+  "previous_sha256": {
+    "compat/bionic/stdio_bionic.cc": "5bb5e959e3a32cbc2ce0ab594724b7207b6fd921c6310e8c28766faf34bad13a"
+  },
+  "source_sha256": {
+    "compat/bionic/stdio_bionic.cc": "96a90eb52ad6e4b91e1ee0e16c526894e5426a16f3a65e61e11e001a1caed75f"
+  }
+}

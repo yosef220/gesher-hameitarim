@@ -1,8 +1,8 @@
 diff --git a/compat/bionic/posix_bionic.cc b/compat/bionic/posix_bionic.cc
-index e45a98dfbb479f1c768d9bf15fcf17e1bc3f2f19..119e965361472f0e99f47b31be32acf4ddc3eea3 100644
+index 4b56f8465..9bba996ed 100644
 --- a/compat/bionic/posix_bionic.cc
 +++ b/compat/bionic/posix_bionic.cc
-@@ -701,8 +701,42 @@ char* BIONIC_SYSV StpncpyChk(char* d, const char* s, size_t n, size_t dn) {
+@@ -705,8 +705,42 @@ char* BIONIC_SYSV StpncpyChk(char* d, const char* s, size_t n, size_t dn) {
    if (n > dn) FortifyFailure("stpncpy");
    return Stpncpy(d, s, n);
  }
