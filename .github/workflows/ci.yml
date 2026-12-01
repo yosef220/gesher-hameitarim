@@ -102,6 +102,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21.0.13'
+      - name: Real child CPU accounting, production reapers and shared DLL owner
+        shell: pwsh
+        run: python tools/test_child_usage_contracts.py
       - name: Launch failure text with native Windows direction classification
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -489,6 +492,8 @@ jobs:
           python3 tools/test_egl_readback_layout.py --sanitize
           python3 tools/test_bionic_allocations.py --sanitize
           python3 tools/test_memmem_performance.py --sanitize
+          python3 tools/test_memrchr_contracts.py --sanitize --negative-controls
+          python3 tools/test_memrchr_report.py
           python3 tools/test_bionic_system_contracts.py --sanitize
           python3 tools/test_environment_contracts.py --sanitize
           python3 tools/test_environment_lookup_contracts.py
@@ -497,6 +502,8 @@ jobs:
           python3 tools/test_socket_control_contract.py --sanitize
           python3 tools/test_socket_timeout_contracts.py --sanitize --linux-reference
           python3 tools/test_bionic_directory_contracts.py --sanitize
+          python3 tools/test_scandir_sort.py --sanitize --negative-controls --output-dir scandir-sort-contracts
+          python3 tools/test_scandir_report.py
           python3 tools/test_search_delete_contracts.py --sanitize --negative-controls
           python3 tools/test_search_delete_report.py
           python3 tools/test_bionic_semaphore_contracts.py --sanitize
@@ -525,6 +532,7 @@ jobs:
           python3 tools/test_pthread_attribute_contracts.py --sanitize
           python3 tools/test_bionic_wait_contracts.py --sanitize
           python3 tools/test_libcore_process_logging.py --sanitize
+          python3 tools/test_child_usage_contracts.py --sanitize
           python3 tools/test_structured_logging.py --sanitize
           python3 tools/test_debug_memory_contracts.py --sanitize
           python3 tools/test_bionic_dns_contracts.py --sanitize
@@ -578,7 +586,13 @@ jobs:
       - name: Descriptor-backed stdio and stream lifetime contracts
         run: |
           python3 tools/test_stdio_contracts.py --sanitize
+          python3 tools/test_stdio_scanning.py --sanitize --negative-controls
           python3 tools/test_socket_registry_lifetime.py --sanitize
+
+      - name: Guest snprintf bounded accumulation contracts
+        run: |
+          python3 tools/test_snprintf_bounds.py --sanitize --negative-controls
+          python3 tools/test_snprintf_bounds.py --observe-allocations --allocation-contracts
 
       - name: MediaPlayer PCM priming and playback lifecycle contracts
         run: python3 tools/test_media_player_priming.py --sanitize
@@ -2573,6 +2587,7 @@ jobs:
             results.txt
             ci-owners.json
             dist/realtime-signals-evidence/**/*.json
+            dist/child-usage-evidence/*
             ${{ runner.temp }}/gesher-root/devsvc-toast-*-projection.jsonl
             ${{ runner.temp }}/gesher-root/logs/system_server.log
             ${{ runner.temp }}/clipboard-foreground-*/*.log

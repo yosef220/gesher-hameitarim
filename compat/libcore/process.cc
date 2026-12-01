@@ -31,8 +31,10 @@
 
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
+#include <gesher/child_usage.h>
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -56,7 +58,13 @@ constexpr int kSigkill = 9;
 constexpr DWORD kPipeBuffer = 256 * 1024;
 
 std::mutex g_mutex;
-std::map<jint, HANDLE> g_children;  // pid -> process handle, until waited for
+struct ChildProcess {
+  HANDLE process;
+  gesher::child_usage::Token usage_token;
+  ChildProcess(HANDLE handle, gesher::child_usage::Token token) : process(handle), usage_token(token) {}
+  ~ChildProcess() { CloseHandle(process); }
+};
+std::map<jint, std::shared_ptr<ChildProcess>> g_children;  // pid -> owned generation, until reaped
 
 // The program being started and its arguments' log text, for the log line
 // of a failure.
@@ -267,9 +275,24 @@ jint JNICALL ForkAndExec(JNIEnv* env, jobject, jbyteArray prog, jbyteArray arg_b
   }
   CloseHandle(pi.hThread);
   jint pid = static_cast<jint>(pi.dwProcessId);
+  // The child's CPU is accounted in the process-wide ledger that the guest's
+  // wait4, getrusage and times read (docs/child-cpu-accounting.md). A child that
+  // cannot be registered is neither killed nor refused: it runs and is waited for
+  // as usual, and the totals become unavailable instead of silently missing it.
+  gesher::child_usage::Token usage_token = 0;
+  if (DWORD usage_error = gesher::child_usage::Register(pi.hProcess, &usage_token)) {
+    gesher::child_usage::MarkUnavailable(usage_error);
+    usage_token = 0;
+  }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_children[pid] = pi.hProcess;
+    // A live process object keeps its pid, so a pid already here is a record that
+    // lost its process: drop its ledger record rather than keep two owners.
+    auto stale = g_children.find(pid);
+    if (stale != g_children.end() && stale->second->usage_token != 0) {
+      gesher::child_usage::Forget(stale->second->usage_token);
+    }
+    g_children[pid] = std::make_shared<ChildProcess>(pi.hProcess, usage_token);
   }
 
   // Descriptor allocation happened before launch, so a failure cannot leave
@@ -287,20 +310,35 @@ jint JNICALL ForkAndExec(JNIEnv* env, jobject, jbyteArray prog, jbyteArray arg_b
 }
 
 jint JNICALL WaitForProcessExit(JNIEnv*, jobject, jint pid) {
-  HANDLE h = nullptr;
+  std::shared_ptr<ChildProcess> child;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     auto it = g_children.find(pid);
     if (it == g_children.end()) return 0;  // waitpid's ECHILD: the JDK answers 0
-    h = it->second;
+    // Share this immutable generation while blocked: another waiter can retire
+    // the map entry without invalidating our handle. No per-wait duplication
+    // can fail and replace an otherwise authentic child status.
+    child = it->second;
   }
-  WaitForSingleObject(h, INFINITE);
+  HANDLE h = child->process;
+  gesher::child_usage::Token token = child->usage_token;
+  if (WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0) return -1;
   DWORD code = 0;
-  GetExitCodeProcess(h, &code);
+  if (!GetExitCodeProcess(h, &code)) return -1;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_children.erase(pid);
-    CloseHandle(h);
+    auto it = g_children.find(pid);
+    if (it == g_children.end() || it->second.get() != child.get()) return 0;
+    if (token != 0) {
+      gesher::child_usage::Cpu cpu{};
+      bool consumed = false;
+      gesher::child_usage::Collect(token, &cpu, &consumed);
+      if (!consumed) gesher::child_usage::AbandonReaped(token);
+    }
+    // The OS wait and status query succeeded. An accounting failure cannot
+    // change that status or leave a child that Java's one-shot reaper cannot
+    // retry. The provider retires its handles and makes CPU queries fail.
+    g_children.erase(it);
   }
   int status = ex::ExitStatus(code);
   // stdout and stderr can share the app's log handle. A single fprintf can
@@ -341,7 +379,7 @@ void JNICALL DestroyProcess(JNIEnv*, jclass, jint pid) {
 void JNICALL DestroyProcessForcibly(JNIEnv*, jclass, jint pid) {
   std::lock_guard<std::mutex> lock(g_mutex);
   auto it = g_children.find(pid);
-  if (it != g_children.end()) TerminateProcess(it->second, 0x80 + kSigkill);
+  if (it != g_children.end()) TerminateProcess(it->second->process, 0x80 + kSigkill);
 }
 
 void JNICALL InitIDs(JNIEnv*, jclass) {}
