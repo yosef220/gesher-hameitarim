@@ -566,6 +566,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'memrchr':'6a6496de01db8dc76612d077568946eaaaf3dc8c8ebd6c663c57d62ad1a2fc74',
  'child-cpu-accounting':'b9b3d607b67cfa2dc794ee0953c4956630aa7b6bd59d3382c02a9ad5f4010b92',
  'snprintf-bounds':'11e5279bd16215f09da52fe05224435e65699bce1a6fbd0794342dee4b3b6c9c',
  'stdio-scan':'674e24d5f73d8b485e20157a9fb309d7688b60797d918d73e7cd3ade95a7dbe7',
@@ -630,6 +631,41 @@ def stacked_layer_controls(stack,controls):
    assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=path,(name,path,message)
    count+=1
  return count
+def stacked_layer_receipt_controls(stack):
+ # הקבלה והפאץ' של כל שכבה נעולים בגיבוב נפרד. גם כשהגיבוב מחושב מחדש, הרחבת הסכמה, אישור הרצה שהומצא, נתיב נוסף, כותרת
+ # נתיב נוסף בפאץ' וגיבוב קודם שגוי חייבים להידחות על ידי הבדיקות של השכבה עצמה, ולא על ידי נעיצה ישנה.
+ from unittest.mock import patch
+ original=Path.read_bytes
+ folder=ROOT/'tools/net-tcp-priority/qualified'
+ count=0;current={}
+ for name in stack:
+  receipt=folder/(name+'-source.json');patch_file=folder/(name+'-source.patch')
+  base=json.loads(original(receipt));patch_bytes=original(patch_file)
+  received={path:current.get(path,original(ROOT/path)) for path in base['paths']}
+  current.update(preceding_qualified_layer(name,current))
+  first=base['paths'][0]
+  def schema(c):c['native_execution_approved']=True
+  def approval(c):c['native_runtime_approval']=True
+  def paths(c):c['paths']=c['paths']+['compat/posix/src/ofd.cc']
+  def previous(c):c['previous_sha256'][first]='0'*64
+  def header(c):c['patch_sha256']=hashlib.sha256(patch_bytes+b'diff --git a/unqualified.cc b/unqualified.cc\n').hexdigest()
+  for label,change,extra,expected in (
+    ('schema',schema,None,'qualification schema changed'),('approval',approval,None,'invented runtime approval'),
+    ('paths',paths,None,'endpoint paths changed'),('previous',previous,None,'(' ),
+    ('header',header,patch_bytes+b'diff --git a/unqualified.cc b/unqualified.cc\n','patch paths changed')):
+   changed=json.loads(original(receipt));change(changed)
+   raw=(json.dumps(changed,indent=2,sort_keys=True)+'\n').encode()
+   def reads(target,raw=raw,extra=extra):
+    if target==receipt:return raw
+    if target==patch_file and extra is not None:return extra
+    return original(target)
+   rejected=None
+   with patch.object(Path,'read_bytes',reads),patch.dict(STACKED_LAYER_PINS,{name:hashlib.sha256(raw).hexdigest()}):
+    try:preceding_qualified_layer(name,received)
+    except (AssertionError,subprocess.CalledProcessError) as error:rejected=error
+   assert rejected is not None and expected in str(rejected),('stacked layer receipt control',name,label,rejected)
+   count+=1
+ return count
 # שכבות ה-stdio, מהחדשה (שמתהפכת ראשונה) לישנה. הן מחזירות את קבצי stdio לבייטים שהשכבה של PR73 (shared-stdio)
 # ושל קבלת ה-OFD מצפות להם, ולכן הן נכנסות לפני שני אלה.
 STDIO_STACK=('snprintf-bounds','stdio-scan','stdio-line')
@@ -673,6 +709,22 @@ CHILD_CPU_CONTROLS={
  ],
 }
 def preceding_child_cpu_sources():return preceding_qualified_layer(CHILD_CPU_LAYER,{})
+# #413 ו-#430 (ביצועים בספריית ה-bionic של POSIX) משנים את compat/bionic/posix_bionic.cc, שקבלת ה-OFD נועצת. הקבלה חושבה מחדש
+# ב-#256 כך שהגיבוב כולל את מעבר ה-FIFO שלו (Mkfifo), ולכן השכבות האלה מצביעות על הבייטים של המועמד ולא על הקומיטים של ה-PRs
+# ב-upstream (הם קדמו ל-#256). הן מתהפכות לפני קבלת ה-OFD, ובדיקת הגיבוב שלה על posix_bionic.cc נשארת כמו שהיתה.
+POSIX_BIONIC_STACK=('memrchr',)
+POSIX_BIONIC_CONTROLS={
+ 'memrchr':[
+  ('compat/bionic/posix_bionic.cc',b'if (n > buf_size) FortifyFailure("memrchr");',b'if (n > buf_size + 1) FortifyFailure("memrchr");'),
+  ('compat/bionic/posix_bionic.cc',b'  while (n >= sizeof(uint64_t)) {',b'  while (n > 0) {'),
+  # תיקון ה-FIFO של #256 אינו חלק מהשכבה, והוא נשמר בגיבוב של הקצה הקודם.
+  ('compat/bionic/posix_bionic.cc',b'return mkfifo(path, static_cast<mode_t>(mode));',b'return 0;'),
+ ],
+}
+def preceding_posix_bionic_sources():
+ current={}
+ for name in POSIX_BIONIC_STACK:current.update(preceding_qualified_layer(name,current))
+ return current
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -687,7 +739,7 @@ def preceding_ofd_sources():
  assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths
  netlink=preceding_netlink_sources()
  # שכבות ה-stdio המוערמות מתהפכות לפני שכבת PR73 (shared-stdio) וקבלת ה-OFD, שמקבלות אותן דרך identity.
- identity={**preceding_child_cpu_sources(),**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources()}
+ identity={**preceding_child_cpu_sources(),**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources(),**preceding_posix_bionic_sources()}
  memfd_lease=preceding_memfd_lease_sources(identity)
  shared_stdio=preceding_shared_stdio_sources(qualification,identity)
  assert memfd_lease.keys().isdisjoint(shared_stdio),'source qualifications overlap'
@@ -1007,6 +1059,10 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת memrchr (#413).
+  *[(path,before,after) for layer in POSIX_BIONIC_STACK for path,before,after in POSIX_BIONIC_CONTROLS[layer]],
+  ('tools/net-tcp-priority/qualified/memrchr-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/memrchr-source.patch',b'@@',b'@x'),
   # שכבת child-cpu-accounting (#234).
   *[(path,before,after) for path,before,after in CHILD_CPU_CONTROLS[CHILD_CPU_LAYER]],
   ('tools/net-tcp-priority/qualified/child-cpu-accounting-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
@@ -1067,8 +1123,11 @@ def transition_negative_controls():
    if repin and lease:
     message=str(rejected)
     assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=name,(name,message)
- repinned_stacked=stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
- print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked))
+ repinned_stacked=(stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
+                  +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS))
+ receipt_controls=(stacked_layer_receipt_controls(STDIO_STACK)+stacked_layer_receipt_controls((CHILD_CPU_LAYER,))
+                   +stacked_layer_receipt_controls(POSIX_BIONIC_STACK))
+ print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked)+' stacked_layer_receipt_controls='+str(receipt_controls))
 if __name__=='__main__':
  import sys
  check()
