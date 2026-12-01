@@ -1,8 +1,8 @@
 diff --git a/compat/binder/binderd.cc b/compat/binder/binderd.cc
-index ec5aed50..80050e70 100644
+index 3e3506ae1..32a450829 100644
 --- a/compat/binder/binderd.cc
 +++ b/compat/binder/binderd.cc
-@@ -1082,6 +1082,7 @@ struct In {
+@@ -1116,6 +1116,7 @@ struct In {
    const uint8_t* p;
    const uint8_t* end;
    bool Read(void* out, size_t n) {
@@ -10,7 +10,7 @@ index ec5aed50..80050e70 100644
      if (static_cast<size_t>(end - p) < n) return false;
      memcpy(out, p, n);
      p += n;
-@@ -1106,9 +1107,8 @@ struct Out {
+@@ -1140,9 +1141,8 @@ struct Out {
    }
  };
  
@@ -22,7 +22,7 @@ index ec5aed50..80050e70 100644
  struct WireReply : Out {
    WireReply() {
      bytes.reserve(32);
-@@ -1332,12 +1332,15 @@ int ThreadWrite(Proc* proc, Thread* thread, In in, uint32_t* consumed) {
+@@ -1366,12 +1366,15 @@ int ThreadWrite(Proc* proc, Thread* thread, In in, uint32_t* consumed) {
    return 0;
  }
  
@@ -41,7 +41,7 @@ index ec5aed50..80050e70 100644
    void Put32(uint32_t v) {
      out.Put(v);
      size += 4;
-@@ -1514,11 +1517,11 @@ done:
+@@ -1548,11 +1551,11 @@ done:
    if (proc->requested_threads == 0 && proc->waiting_threads.empty() &&
        proc->requested_threads_started < proc->max_threads &&
        (thread->looper & (kLooperRegistered | kLooperEntered)) != 0 && first &&
@@ -55,7 +55,7 @@ index ec5aed50..80050e70 100644
    }
    return 0;
  }
-@@ -1936,7 +1939,9 @@ void ServeThread(HANDLE pipe, In in) {
+@@ -2527,7 +2530,9 @@ void ServeThread(HANDLE pipe, In in) {
        if (!req.Get(&read_size) || !req.Get(&first) || !req.Get(&non_block)) break;
        uint32_t consumed = 0;
        int ret = thread->pending_buffer == 0 ? ThreadWrite(proc, thread, req, &consumed) : -EINVAL;
@@ -66,7 +66,7 @@ index ec5aed50..80050e70 100644
        rs.limit = static_cast<size_t>(read_size);
        if (ret == 0 && read_size > 0) {
          ret = ThreadRead(lock, proc, thread, &rs, first != 0, non_block != 0);
-@@ -1944,9 +1949,8 @@ void ServeThread(HANDLE pipe, In in) {
+@@ -2535,9 +2540,8 @@ void ServeThread(HANDLE pipe, In in) {
        }
        thread->looper_need_return = false;
        lock.unlock();

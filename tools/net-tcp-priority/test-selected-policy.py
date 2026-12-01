@@ -552,6 +552,8 @@ def preceding_netlink_sources():
    source=(ROOT/path).read_bytes()
    # שכבת #234 (child-cpu-accounting) מונחת מעל שכבת netlink על posix.cmake: מתהפכת קודם.
    if path=='compat/posix/posix.cmake':source=preceding_child_cpu_sources()[path]
+   # שכבת #361 (binder-output) מונחת מעל netlink על binderd.cc: מתהפכת קודם.
+   if path=='compat/binder/binderd.cc':source=preceding_binder_output_sources()[path]
    assert hashlib.sha256(source).hexdigest()==digest,path
    if path in paths:
     (work/path).parent.mkdir(parents=True,exist_ok=True)
@@ -566,6 +568,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'binder-output':'a5fdaa3760fad891985e8f311e6d0bdcf82cb32b2dbe6926642431abe7077f2b',
  'scandir-stable-sort':'b811c66a514a8097e5572f0abe6a5732bd0f1f8be0883f89cfd3dcd060558281',
  'memrchr':'6a6496de01db8dc76612d077568946eaaaf3dc8c8ebd6c663c57d62ad1a2fc74',
  'child-cpu-accounting':'b9b3d607b67cfa2dc794ee0953c4956630aa7b6bd59d3382c02a9ad5f4010b92',
@@ -736,6 +739,18 @@ def preceding_posix_bionic_sources():
  current={}
  for name in POSIX_BIONIC_STACK:current.update(preceding_qualified_layer(name,current))
  return current
+# #361 (חלק ה-binder-output) משנה את compat/binder/binderd.cc, שנעוץ בשכבת netlink (ובשכבת הזהות דרך התוצאה שלה). השכבה מתהפכת
+# ראשונה, בתוך preceding_netlink_sources, לפני בדיקת הגיבוב של netlink.
+BINDER_OUTPUT_LAYER='binder-output'
+BINDER_OUTPUT_CONTROLS={
+ BINDER_OUTPUT_LAYER:[
+  ('compat/binder/binderd.cc',b'  Out& out;',b'  Out out;'),
+  ('compat/binder/binderd.cc',b'command_start(output.bytes.size())',b'command_start(0)'),
+  ('compat/binder/binderd.cc',b'memcpy(reply.bytes.data() + sizeof(uint32_t), &ret, sizeof(int32_t));',b'memcpy(reply.bytes.data(), &ret, sizeof(int32_t));'),
+  ('compat/binder/binderd.cc',b'if (n == 0) return true;',b'if (n == 0) return false;'),
+ ],
+}
+def preceding_binder_output_sources():return preceding_qualified_layer(BINDER_OUTPUT_LAYER,{})
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -1070,6 +1085,10 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת binder-output (#361).
+  *[(path,before,after) for path,before,after in BINDER_OUTPUT_CONTROLS[BINDER_OUTPUT_LAYER]],
+  ('tools/net-tcp-priority/qualified/binder-output-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/binder-output-source.patch',b'@@',b'@x'),
   # שכבת scandir-stable-sort (#430).
   ('tools/net-tcp-priority/qualified/scandir-stable-sort-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/scandir-stable-sort-source.patch',b'@@',b'@x'),
@@ -1138,9 +1157,9 @@ def transition_negative_controls():
     message=str(rejected)
     assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=name,(name,message)
  repinned_stacked=(stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
-                  +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS))
+                  +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS)+stacked_layer_controls((BINDER_OUTPUT_LAYER,),BINDER_OUTPUT_CONTROLS))
  receipt_controls=(stacked_layer_receipt_controls(STDIO_STACK)+stacked_layer_receipt_controls((CHILD_CPU_LAYER,))
-                   +stacked_layer_receipt_controls(POSIX_BIONIC_STACK))
+                   +stacked_layer_receipt_controls(POSIX_BIONIC_STACK)+stacked_layer_receipt_controls((BINDER_OUTPUT_LAYER,)))
  print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked)+' stacked_layer_receipt_controls='+str(receipt_controls))
 if __name__=='__main__':
  import sys
