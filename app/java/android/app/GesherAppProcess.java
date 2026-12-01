@@ -107,18 +107,23 @@ public final class GesherAppProcess {
     }
 
     /**
-     * {@code android.app.GesherAppProcess --package P --start-seq N [--target-sdk S]}: an app
+     * {@code android.app.GesherAppProcess --package P --start-seq N [--target-sdk S]
+     * [--runtime-flags F]}: an app
      * process the system server started for package P (ActivityThread.main after the
      * zygote's fork). Exits with 0 when the server ends it, 1 on a failure.
      */
     public static void main(String[] args) {
+        // stdout/stderr are the package's .log file: no credentials (docs/logging.md).
+        com.gesher.app.LogRedaction.installStandardStreams();
         int code = 0;
         try {
             String packageName = null;
             long startSeq = 0;
             int targetSdk = 0;
+            int runtimeFlags = 0;
             for (int i = 0; i + 1 < args.length; i += 2) {
                 switch (args[i]) {
+                    case "--runtime-flags": runtimeFlags = Integer.parseInt(args[i + 1]); break;
                     case "--package": packageName = args[i + 1]; break;
                     case "--start-seq": startSeq = Long.parseLong(args[i + 1]); break;
                     case "--target-sdk": targetSdk = Integer.parseInt(args[i + 1]); break;
@@ -131,6 +136,8 @@ public final class GesherAppProcess {
             }
             log("app process for " + packageName + ": pid " + android.os.Process.myPid()
                     + ", start seq " + startSeq);
+            // The zygote's specialisation: not dumpable unless debuggable (ADR 0093).
+            com.gesher.app.ProcessSpecialization.apply(runtimeFlags, TAG);
             String trace = System.getenv("GESHER_APP_METHOD_TRACE");
             if (trace != null && !trace.isEmpty()) {
                 // Debugging: ART's method trace of the whole process, streamed (it survives an
@@ -202,11 +209,11 @@ public final class GesherAppProcess {
         com.gesher.net.WindowsProxy.installInProcess();
 
         withoutSystemFonts();
-        // No vsync source yet (DisplayEventReceiver's natives are stand-ins that never
-        // deliver one): Choreographer times its frames with messages instead, as with
-        // debug.choreographer.vsync=false. Without frames, the sync barrier a window's
-        // first traversal posts would hold every lifecycle message back.
-        android.os.SystemProperties.set("debug.choreographer.vsync", "false");
+        // The system server publishes this setting for read-only AppContainer
+        // clients. Standalone device processes still initialize it locally.
+        if (android.os.SystemProperties.get("debug.choreographer.vsync").isEmpty()) {
+            android.os.SystemProperties.set("debug.choreographer.vsync", "false");
+        }
         if (!com.gesher.app.window.WindowMode.HEADLESS.equals(windowMode)) {
             // The process's windows are Win32 windows it creates and draws itself: the window
             // session is in this process (WindowManagerGlobal's), and its surfaces take the

@@ -170,8 +170,11 @@ public final class CameraDeviceUser extends ICameraDeviceUser.Default {
     private Thread mThread;
     private CameraCallbacks.Retained mProducerLifetime;
     private WindowsCamera.Capture mCapture;
+    /** This client's camera-or-image answer (CameraImageSource), kept across reopens. */
+    private final CameraImageSource.Choice mSourceChoice = new CameraImageSource.Choice();
     /** The size {@link #mCapture} was opened for (the largest stream's then). */
     private Size mCaptureFor;
+    private final String mAttributionTag;
     /**
      * The AF state machine over {@link #mCapture}'s focus control, for a camera with real
      * autofocus (null for a fixed-focus one); the capture thread's alone.
@@ -180,7 +183,13 @@ public final class CameraDeviceUser extends ICameraDeviceUser.Default {
 
     CameraDeviceUser(CameraService service, String cameraId, WindowsCamera.Device device,
             ICameraDeviceCallbacks callbacks) {
+        this(service, cameraId, device, callbacks, null);
+    }
+
+    CameraDeviceUser(CameraService service, String cameraId, WindowsCamera.Device device,
+            ICameraDeviceCallbacks callbacks, String attributionTag) {
         mService = service;
+        mAttributionTag = attributionTag;
         mCameraId = cameraId;
         mDevice = device;
         mCallbackQueue = new CameraCallbacks(cameraId, callbacks, () -> {
@@ -757,8 +766,8 @@ public final class CameraDeviceUser extends ICameraDeviceUser.Default {
     /** Opens the device at its offered size nearest to {@code size}, as mCapture. */
     private void open(Size size) throws WindowsCamera.OpenException {
         long start = SystemClock.elapsedRealtime();
-        WindowsCamera.Capture capture = WindowsCamera.open(mDevice.id, size.getWidth(),
-                size.getHeight());
+        WindowsCamera.Capture capture = CameraImageSource.open(mDevice.id, size.getWidth(),
+                size.getHeight(), mSourceChoice, mAttributionTag);
         mCapture = capture;
         mCaptureFor = size;
         startAutoFocus(capture);
@@ -806,7 +815,8 @@ public final class CameraDeviceUser extends ICameraDeviceUser.Default {
 
     /** A new source starts the AF state machine again (mode applied on the next frame). */
     private void startAutoFocus(WindowsCamera.Capture capture) {
-        mAutoFocus = mDevice.autofocus
+        // A selected image (CameraImageSource) has no lens: as a fixed-focus camera.
+        mAutoFocus = mDevice.autofocus && !capture.isFrame()
                 ? new CameraAutoFocus(CameraAutoFocus.lensOf(capture, mCameraId)) : null;
     }
 

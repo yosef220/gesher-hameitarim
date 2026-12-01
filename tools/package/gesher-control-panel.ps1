@@ -2,8 +2,29 @@
 # Gesher Control Center (לוח הבקרה של גשר) - GUI Dashboard for apps and Google Play services.
 
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Drawing
 $here = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Resolve-Path (Join-Path $PWD 'tools/package')).Path }
+. (Join-Path $here 'gesher-runtime-files.ps1')
+$root = Set-GesherProfileEnvironment $here
+
+# One Control Center. A second start (the Start menu again, or an app's "App info", which
+# the system server answers by writing the package here and opening the panel:
+# ControlCenter.java) signals the open panel, which comes to the front and takes the
+# request on its live-refresh timer, and exits. The mutex is only a name (never owned);
+# a panel closes its handles as its window closes, so a start right after that opens a
+# new one. "Reopen" after an update starts the new version while the old one is still
+# open: GESHER_PANEL_REOPEN lets that start through.
+$script:PanelReopen = ($env:GESHER_PANEL_REOPEN -eq '1')
+Remove-Item Env:GESHER_PANEL_REOPEN -ErrorAction SilentlyContinue
+$script:PanelInstanceCreated = $false
+$panelName = Get-GesherControlPanelName $root
+$script:PanelInstance = [System.Threading.Mutex]::new($false, $panelName, [ref] $script:PanelInstanceCreated)
+$script:PanelShowEvent = [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::AutoReset, ($panelName + '.Show'))
+if (-not $script:PanelInstanceCreated -and -not $script:PanelReopen) {
+    $null = $script:PanelShowEvent.Set()
+    exit 0
+}
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Drawing
 
 # Set explicit AppUserModelID so Windows taskbar groups under Gesher instead of PowerShell host
 try {
@@ -14,32 +35,22 @@ try {
 . (Join-Path $here 'gesher-ui.ps1')
 . (Join-Path $here 'gesher-update.ps1')
 . (Join-Path $here 'gesher-panel-view.ps1')
-. (Join-Path $here 'gesher-runtime-files.ps1')
-$root = Set-GesherProfileEnvironment $here
 $script:UpdateDirectory = Join-Path $root 'updates'
-
-# One Control Center. A second start (the Start menu again, or an app's "App info", which
-# the system server answers by writing the package here and opening the panel:
-# ControlCenter.java) signals the open panel, which comes to the front and takes the
-# request on its live-refresh timer, and exits. The mutex is only a name (never owned);
-# a panel closes its handles as its window closes, so a start right after that opens a
-# new one. "Reopen" after an update starts the new version while the old one is still
-# open: GESHER_PANEL_REOPEN lets that start through.
+# Legacy single-file requests are imported for an older running server.
 $script:PanelRequestFile = Join-Path $root 'data/system/control-panel-request'
-$script:PanelReopen = ($env:GESHER_PANEL_REOPEN -eq '1')
+$script:PanelRequestsDir = Join-Path $root 'data/system/control-panel-requests'
+# Requests waiting for their result: one file per token, holding the package (ControlCenter.java).
+$script:PanelResultsDir = Join-Path $root 'data/system/control-panel-results'
+# The package whose details are shown for a request: a new request never replaces its tokens.
+$script:PanelShowingFile = Join-Path $root 'data/system/control-panel-showing'
+$script:PanelLogFile = Join-Path $root 'logs/control-panel.log'
 # Apps whose tasks are windows of their own (ADR 0088; AppWindows.java): separate.<package>=true.
 $script:AppWindowsFile = Join-Path $root 'data/system/app-windows.properties'
 # Gesher's own proxy (ProxySetting.java, docs/network.md): proxy=<every app>, proxy.<package>=<one app>.
 $script:ProxyFile = Join-Path $root 'data/system/proxy.properties'
-Remove-Item Env:GESHER_PANEL_REOPEN -ErrorAction SilentlyContinue
-$script:PanelInstanceCreated = $false
-$panelName = Get-GesherControlPanelName $root
-$script:PanelInstance = [System.Threading.Mutex]::new($false, $panelName, [ref] $script:PanelInstanceCreated)
-$script:PanelShowEvent = [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::AutoReset, ($panelName + '.Show'))
-if (-not $script:PanelInstanceCreated -and -not $script:PanelReopen) {
-    $null = $script:PanelShowEvent.Set()
-    exit 0
-}
+# Gesher's camera settings: image_picker_fallback=true.
+$script:CameraFile = Join-Path $root 'data/system/camera.properties'
+$script:WebFile = Join-Path $root 'data/system/webview.properties'
 
 $isHe = ($script:GesherUiLanguage -eq 'he')
 $flowDirection = if ($isHe) { 'RightToLeft' } else { 'LeftToRight' }
@@ -51,6 +62,76 @@ $script:ActionState = @{ Worker = $null; Completing = $false; Closed = $false }
 $script:ViewState = @{ Device = $null; Microg = $null; Store = $null; AppsSignature = $null; AppFiles = @(); Icons = @{} }
 $script:LiveState = @{ Stamp = $null; AppsStamp = $null; PendingSince = $null; PendingFirst = $null; Tick = 0; WasVisible = $false; RecoveryAt = $null }
 $script:MetadataMonitor = $null
+$script:UpdatingCameraView = $false
+$script:UpdatingWebView = $false
+
+# Camera image-picker fallback setting (data/system/camera.properties).
+function Get-CameraImagePickerEnabled {
+    if ([string]::IsNullOrEmpty($script:CameraFile) -or -not (Test-Path -LiteralPath $script:CameraFile)) { return $false }
+    $enabled = $false
+    try {
+        foreach ($line in Get-Content -LiteralPath $script:CameraFile) {
+            if ($line -match '^\s*image_picker_fallback\s*[=:]\s*(.+?)\s*$') {
+                $enabled = ($Matches[1].Trim().ToLowerInvariant() -eq 'true')
+            }
+        }
+    } catch { return $false }
+    return $enabled
+}
+
+function Set-CameraImagePickerEnabled([bool] $enabled) {
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $script:CameraFile) {
+        foreach ($line in Get-Content -LiteralPath $script:CameraFile) {
+            if ($line -match '^\s*image_picker_fallback\s*[=:]') { continue }
+            $lines.Add($line)
+        }
+    } else {
+        $lines.Add('#Gesher camera settings')
+    }
+    if ($enabled) { $lines.Add('image_picker_fallback=true') }
+    $directory = Split-Path -Parent $script:CameraFile
+    if (-not (Test-Path -LiteralPath $directory)) { [void](New-Item -ItemType Directory -Path $directory) }
+    # The system server reads the file at any time: write a sibling, then move it into place.
+    $temporary = $script:CameraFile + '.tmp'
+    [IO.File]::WriteAllLines($temporary, $lines, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $temporary -Destination $script:CameraFile -Force
+}
+
+# WebView setting "open the web address an unhandled intent: link carries"
+# (data/system/webview.properties, key intent_browser_fallback; off when absent). The system
+# server answers apps' WebViews from this file (WebSettingsService.java).
+function Get-WebIntentFallbackEnabled {
+    if ([string]::IsNullOrEmpty($script:WebFile) -or -not (Test-Path -LiteralPath $script:WebFile)) { return $false }
+    $enabled = $false
+    try {
+        foreach ($line in Get-Content -LiteralPath $script:WebFile) {
+            if ($line -match '^\s*intent_browser_fallback\s*[=:]\s*(.+?)\s*$') {
+                $enabled = ($Matches[1].Trim().ToLowerInvariant() -eq 'true')
+            }
+        }
+    } catch { return $false }
+    return $enabled
+}
+
+function Set-WebIntentFallbackEnabled([bool] $enabled) {
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path -LiteralPath $script:WebFile) {
+        foreach ($line in Get-Content -LiteralPath $script:WebFile) {
+            if ($line -match '^\s*intent_browser_fallback\s*[=:]') { continue }
+            $lines.Add($line)
+        }
+    } else {
+        $lines.Add('#Gesher WebView settings')
+    }
+    if ($enabled) { $lines.Add('intent_browser_fallback=true') }
+    $directory = Split-Path -Parent $script:WebFile
+    if (-not (Test-Path -LiteralPath $directory)) { [void](New-Item -ItemType Directory -Path $directory) }
+    # The system server reads the file at any time: write a sibling, then move it into place.
+    $temporary = $script:WebFile + '.tmp'
+    [IO.File]::WriteAllLines($temporary, $lines, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $temporary -Destination $script:WebFile -Force
+}
 
 # Packages whose tasks are windows of their own (AppWindows.java's file).
 function Get-SeparateWindowApps {
@@ -80,10 +161,10 @@ function Set-AppSeparateWindows([string] $pkg, [bool] $separate) {
     [IO.File]::WriteAllLines($script:AppWindowsFile, $lines, [Text.UTF8Encoding]::new($false))
 }
 
-# A proxy setting as ProxySetting.parse saves it: 'direct', 'windows' or host:port (an
-# http:// prefix and a trailing slash dropped); $null when it is not one. The port is read
-# as Integer.parseInt reads it (a sign, then decimal digits of any script) so that every
-# setting the runtime accepts is shown and saved unchanged.
+# A proxy setting as ProxySetting.parse saves it: 'direct', 'windows', host:port (HTTP),
+# or socks5://host:port. SOCKS aliases have strict endpoint syntax and default port 1080.
+# The existing HTTP port is read as Integer.parseInt reads it (a sign, then decimal
+# digits of any script) so that accepted HTTP settings are shown and saved unchanged.
 function ConvertTo-ProxyValue([string] $value) {
     if ($null -eq $value) { return $null }
     # String.trim: every character up to U+0020.
@@ -92,6 +173,54 @@ function ConvertTo-ProxyValue([string] $value) {
     # Ordinal, as String.equals: -in and -eq would ignore characters such as a soft hyphen.
     if ([Array]::IndexOf([string[]]@('direct', 'none', 'off'), $lower) -ge 0) { return 'direct' }
     if ([Array]::IndexOf([string[]]@('windows', 'default'), $lower) -ge 0) { return 'windows' }
+    foreach ($prefix in 'socks5://', 'socks://', 'socks5=', 'socks=') {
+        if (-not $lower.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        $v = $v.Substring($prefix.Length)
+        if ($v.EndsWith('/', [StringComparison]::Ordinal)) { $v = $v.Substring(0, $v.Length - 1) }
+        $digits = $null
+        if ($v.StartsWith('[', [StringComparison]::Ordinal)) {
+            $close = $v.IndexOf(']')
+            if ($close -lt 0) { return $null }
+            $hostName = $v.Substring(0, $close + 1)
+            if ($close + 1 -lt $v.Length) {
+                if ($v[$close + 1] -ne [char]':') { return $null }
+                $digits = $v.Substring($close + 2)
+            }
+            if ($hostName -cnotmatch '\A\[[0-9A-Fa-f:.]+\]\z') { return $null }
+            $ip = $null
+            if (-not [Net.IPAddress]::TryParse($hostName.Substring(1, $hostName.Length - 2), [ref]$ip) -or
+                    $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetworkV6) { return $null }
+        } else {
+            $colon = $v.IndexOf(':')
+            $hostName = if ($colon -lt 0) { $v } else { $v.Substring(0, $colon) }
+            if ($colon -ge 0) { $digits = $v.Substring($colon + 1) }
+            if (-not $hostName -or $hostName.Length -gt 253) { return $null }
+            $name = if ($hostName.EndsWith('.', [StringComparison]::Ordinal)) { $hostName.Substring(0, $hostName.Length - 1) } else { $hostName }
+            foreach ($label in $name.Split('.')) {
+                if ($label -cnotmatch '\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z') { return $null }
+            }
+            if ($name -cmatch '\A[0-9]+(?:\.[0-9]+){3}\z') {
+                foreach ($octet in $name.Split('.')) {
+                    [long] $number = 0
+                    foreach ($digit in $octet.ToCharArray()) {
+                        $number = $number * 10 + ([int]$digit - [int][char]'0')
+                        if ($number -gt 255) { return $null }
+                    }
+                }
+            }
+        }
+        [int] $port = 1080
+        if ($null -ne $digits) {
+            if ($digits -cnotmatch '\A[0-9]+\z') { return $null }
+            $port = 0
+            foreach ($digit in $digits.ToCharArray()) {
+                $port = $port * 10 + ([int]$digit - [int][char]'0')
+                if ($port -gt 65535) { return $null }
+            }
+            if ($port -lt 1) { return $null }
+        }
+        return "socks5://${hostName}:$port"
+    }
     if ($lower.StartsWith('http://', [StringComparison]::Ordinal)) { $v = $v.Substring(7) }
     if ($v.EndsWith('/', [StringComparison]::Ordinal)) { $v = $v.Substring(0, $v.Length - 1) }
     $colon = $v.LastIndexOf(':')
@@ -202,8 +331,8 @@ function ConvertTo-PropertiesValue([string] $text) {
     return $out.ToString()
 }
 
-# The saved settings: key 'proxy' (every app) or 'proxy.<package>' -> 'direct', 'windows' or
-# host:port. As with Properties, the last line of a key wins; then ProxySetting.parse. None
+# The saved settings: key 'proxy' (every app) or 'proxy.<package>' -> 'direct', 'windows',
+# host:port or socks5://host:port. As with Properties, the last line wins, then ProxySetting.parse. None
 # when the file is not in Properties form, as ProxySetting.load.
 function Get-ProxySettings {
     $settings = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
@@ -240,7 +369,7 @@ function Set-ProxySetting([string] $pkg, [string] $value) {
     }
     $lines = [System.Collections.Generic.List[string]]::new()
     if (-not (Test-Path -LiteralPath $script:ProxyFile)) {
-        $lines.Add('#Gesher''s proxy: gesher-app proxy [PACKAGE] host:port|direct|windows')
+        $lines.Add('#Gesher''s proxy: gesher-app proxy [PACKAGE] host:port|socks5://host:port|direct|windows')
     }
     for ($n = 0; $n -lt $file.Lines.Count; $n++) { if (-not $drop.Contains($n)) { $lines.Add($file.Lines[$n]) } }
     if ($value) {
@@ -334,12 +463,15 @@ function Get-DeviceStatus {
 # Cheap change detection: length and write time of the files the dashboard derives its state from.
 # Notifications normally trigger refresh. These UI-thread stamps recover missed events only
 # while the panel is visible; native/.NET callbacks never execute PowerShell off the dispatcher.
-function Get-FileStamp([string] $path) {
+function Get-FileStamp([string] $path, [hashtable] $ReadStamps = $null) {
+    if ($null -ne $ReadStamps -and $ReadStamps.ContainsKey($path)) { return $ReadStamps[$path] }
+    $stamp = '-'
     try {
         $info = [System.IO.FileInfo]::new($path)
-        if ($info.Exists) { return "$($info.Length):$($info.LastWriteTimeUtc.Ticks)" }
+        if ($info.Exists) { $stamp = "$($info.Length):$($info.LastWriteTimeUtc.Ticks)" }
     } catch { }
-    return '-'
+    if ($null -ne $ReadStamps) { $ReadStamps[$path] = $stamp }
+    return $stamp
 }
 
 function Get-StateStamp {
@@ -350,12 +482,20 @@ function Get-StateStamp {
         Get-FileStamp (Join-Path $root 'system/priv-app/com.google.android.gms/base.apk')
         Get-FileStamp $script:AppWindowsFile
         Get-FileStamp $script:ProxyFile
+        Get-FileStamp $script:CameraFile
+        Get-FileStamp $script:WebFile
     ) -join '|')
 }
 
 # Shortcut labels and icons are written after packages.list, so they are tracked separately.
-function Get-AppFilesStamp {
-    return (@($script:ViewState.AppFiles | ForEach-Object { Get-FileStamp $_ }) -join '|')
+function Get-AppFilesStamp([hashtable] $ReadStamps = $null) {
+    return (@($script:ViewState.AppFiles | ForEach-Object {
+        if ($null -eq $ReadStamps) { Get-FileStamp $_ }
+        else {
+            if (-not $ReadStamps.ContainsKey($_)) { throw "Application metadata was not captured before reading: $_" }
+            $ReadStamps[$_]
+        }
+    }) -join '|')
 }
 
 function Test-PanelMetadataVisible {
@@ -378,13 +518,20 @@ function Update-PanelMetadataWatch {
         (Join-Path $root 'system/priv-app/com.google.android.gms/base.apk')
         $script:AppWindowsFile
         $script:ProxyFile
+        $(if (-not [string]::IsNullOrEmpty($script:CameraFile)) { $script:CameraFile })
+        $(if (-not [string]::IsNullOrEmpty($script:WebFile)) { $script:WebFile })
     ) + @($script:ViewState.AppFiles)
     $script:MetadataMonitor.SetFiles($root, [string[]]$paths)
 }
 
 function Invoke-PanelMetadataVisibilityChanged {
     if (-not (Test-PanelMetadataVisible)) {
+        $script:LiveState.InitialShowPending = $false
         $script:LiveState.WasVisible = $false
+        return
+    }
+    if ($script:LiveState.InitialShowPending) {
+        $script:LiveState.WasVisible = $true
         return
     }
     # Restore resynchronizes even if the watcher overflowed or a directory was replaced.
@@ -394,6 +541,11 @@ function Invoke-PanelMetadataVisibilityChanged {
 
 function Invoke-PanelMetadataActivated {
     try {
+        if ($script:LiveState.InitialShowPending -and (Test-PanelMetadataVisible)) {
+            $script:LiveState.InitialShowPending = $false
+            $script:LiveState.WasVisible = $true
+            return
+        }
         Invoke-PanelMetadataVisibilityChanged
         if (-not $script:IsBusy -and (Test-PanelMetadataVisible)) {
             $script:LiveState.WasVisible = $true
@@ -407,7 +559,16 @@ function Initialize-PanelMetadata {
         $context = [System.Windows.Threading.DispatcherSynchronizationContext]::new($window.Dispatcher,
             [System.Windows.Threading.DispatcherPriority]::Background)
         $script:MetadataMonitor = [Gesher.PanelChangeMonitor]::new($context)
-        $script:MetadataMonitor.add_Changed({ try { Request-PanelMetadataRefresh } catch { } })
+        $script:MetadataMonitor.add_Changed({
+            try {
+                if ($null -ne $script:LiveState.IgnoreChangedGeneration) {
+                    $ignored = $script:LiveState.IgnoreChangedGeneration
+                    $script:LiveState.IgnoreChangedGeneration = $null
+                    if ($script:MetadataMonitor -and $script:MetadataMonitor.Generation -eq $ignored) { return }
+                }
+                Request-PanelMetadataRefresh
+            } catch { }
+        })
     } catch { $script:MetadataMonitor = $null }
     $window.Add_StateChanged({ Invoke-PanelMetadataVisibilityChanged })
     $window.Add_IsVisibleChanged({ Invoke-PanelMetadataVisibilityChanged })
@@ -430,7 +591,7 @@ function Get-MicrogStatus {
 }
 
 # Helper to read installed applications
-function Get-InstalledApps {
+function Get-InstalledApps([hashtable] $ReadStamps = $null) {
     $apps = [System.Collections.Generic.List[PSObject]]::new()
     $packagesFile = Join-Path $root 'data/system/packages.list'
     if (-not (Test-Path -LiteralPath $packagesFile)) { return $apps }
@@ -449,6 +610,13 @@ function Get-InstalledApps {
         # trigger observation/recovery without another shortcut rewrite.
         $iconCandidates = [System.Collections.Generic.List[string]]::new()
         $propFile = Join-Path $root "data/data/$pkg/gesher-shell/shortcut.properties"
+        $candidate = Join-Path $root "data/data/$pkg/gesher-shell/icon.ico"
+        $launchMarker = Join-Path $root "data/data/$pkg/gesher-shell/no-launcher-activity"
+        if ($null -ne $ReadStamps) {
+            $null = Get-FileStamp $propFile $ReadStamps
+            $null = Get-FileStamp $candidate $ReadStamps
+            $null = Get-FileStamp $launchMarker $ReadStamps
+        }
         if (Test-Path -LiteralPath $propFile) {
             foreach ($propLine in Get-Content -LiteralPath $propFile) {
                 if ($propLine -match '^\s*label\s*=\s*(.*)$') {
@@ -459,19 +627,19 @@ function Get-InstalledApps {
                     $iconCandidate = $Matches[1].Trim() -replace '\\\\', '\' -replace '\\:', ':'
                     if (-not [string]::IsNullOrWhiteSpace($iconCandidate)) {
                         $iconCandidates.Add($iconCandidate)
+                        if ($null -ne $ReadStamps) { $null = Get-FileStamp $iconCandidate $ReadStamps }
                         if (Test-Path -LiteralPath $iconCandidate) { $iconPath = $iconCandidate }
                     }
                 }
             }
         }
         if (-not $iconPath) {
-            $candidate = Join-Path $root "data/data/$pkg/gesher-shell/icon.ico"
             if (Test-Path -LiteralPath $candidate) { $iconPath = $candidate }
         }
 
         # As a launcher's app list, "Launch" only for a package with a MAIN/LAUNCHER activity:
         # AppShell records one without (com.gesher.camera's capture activity, for example).
-        $launchable = -not (Test-Path -LiteralPath (Join-Path $root "data/data/$pkg/gesher-shell/no-launcher-activity"))
+        $launchable = -not (Test-Path -LiteralPath $launchMarker)
 
         $apps.Add([PSCustomObject]@{
             Package = $pkg
@@ -531,9 +699,15 @@ $activityBar = $window.FindName('ActivityBar')
 $servicesCards = $window.FindName('ServicesCards')
 $applicationsSection = $window.FindName('ApplicationsSection')
 $btnProxyAll = $window.FindName('BtnProxyAll')
+$btnAccounts = $window.FindName('BtnAccounts')
 $updateVersionText = $window.FindName('UpdateVersionText')
 $updateStatusText = $window.FindName('UpdateStatusText')
 $automaticUpdateChecks = $window.FindName('AutomaticUpdateChecks')
+$automaticUpdateInstall = $window.FindName('AutomaticUpdateInstall')
+$cameraImagePickerFallback = $window.FindName('CameraImagePickerFallback')
+$webIntentFallback = $window.FindName('WebIntentFallback')
+$locationSection = $window.FindName('LocationSection')
+$btnLocationSettings = $window.FindName('BtnLocationSettings')
 $btnCheckUpdate = $window.FindName('BtnCheckUpdate')
 $btnInstallUpdate = $window.FindName('BtnInstallUpdate')
 $btnCancelUpdate = $window.FindName('BtnCancelUpdate')
@@ -545,9 +719,28 @@ $panelLayout = $window.FindName('PanelLayout')
 
 function Update-PanelWindowLayout {
     # A short or scaled display can scroll the complete dashboard. Its app list
-    # keeps a useful viewport rather than being squeezed behind the update card.
-    $panelLayout.Height = [Math]::Max(640, $panelScroll.ActualHeight - 48)
+    # keeps a useful viewport rather than being squeezed behind the update and camera cards.
+    # גשר המיתרים: הכותרת (הגשר) נוגעת בקצוות של החלון, ולכן הפריסה ממלאת את כל השטח.
+    # עמודת המערכת נגללת בעצמה, והחלון כולו נגלל רק מתחת לגובה המינימלי של הפריסה.
+    $panelLayout.Height = [Math]::Max($panelLayout.MinHeight, $panelScroll.ActualHeight)
 }
+
+# גשר המיתרים: חיפוש באפליקציות, לפי השם או לפי שם החבילה. רק מסנן את מה שמוצג.
+$appsSearch = $window.FindName('AppsSearch')
+function Update-AppsFilter {
+    if ($null -eq $appsSearch) { return }
+    $query = $appsSearch.Text.Trim()
+    if ($query.Length -eq 0) {
+        if ($null -ne $appsList.Items.Filter) { $appsList.Items.Filter = $null }
+        return
+    }
+    $appsList.Items.Filter = [Predicate[object]]{
+        param($item)
+        return ([string]$item.Label).IndexOf($query, [StringComparison]::CurrentCultureIgnoreCase) -ge 0 -or
+            ([string]$item.Package).IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+    }.GetNewClosure()
+}
+if ($appsSearch) { $appsSearch.Add_TextChanged({ Update-AppsFilter }) }
 
 function Set-Busy([bool] $busy, [string] $msg = '') {
     # While an action runs (including its nested MessageBox loops) live refresh stays out of the way;
@@ -571,15 +764,16 @@ function Set-Busy([bool] $busy, [string] $msg = '') {
 }
 
 # Each Update-* part redraws its controls only when the state it shows actually changed.
+# גשר המיתרים: נקודה זהובה (המיתר) כשמשהו מחובר ופועל, ואפורה כשהוא כבוי. הצבעים מהמצב של החלון.
 function Update-DeviceView([bool] $deviceRunning) {
     if ($script:ViewState.Device -eq $deviceRunning) { return }
     $script:ViewState.Device = $deviceRunning
     if ($deviceRunning) {
-        $deviceIndicator.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#12B76A')
+        $deviceIndicator.Background = Get-PanelBrush $window 'String'
         $deviceStatusText.Text = Get-GesherText 'cp_device_running'
         $btnToggleDevice.Content = Get-GesherText 'cp_btn_stop'
     } else {
-        $deviceIndicator.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#98A2B3')
+        $deviceIndicator.Background = Get-PanelBrush $window 'InkDisabled'
         $deviceStatusText.Text = Get-GesherText 'cp_device_stopped'
         $btnToggleDevice.Content = Get-GesherText 'cp_btn_start'
     }
@@ -589,16 +783,14 @@ function Update-MicrogView([bool] $microgEnabled) {
     if ($script:ViewState.Microg -eq $microgEnabled) { return }
     $script:ViewState.Microg = $microgEnabled
     if ($microgEnabled) {
-        $microgBadge.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#ECFDF3')
-        $microgBadgeText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#027A48')
+        $microgBadge.Background = Get-PanelBrush $window 'String'
         $microgBadgeText.Text = Get-GesherText 'cp_microg_enabled'
         $btnEnableMicrog.Visibility = [System.Windows.Visibility]::Collapsed
         $btnGoogleLogin.Visibility = [System.Windows.Visibility]::Visible
         $btnMicrogSettings.Visibility = [System.Windows.Visibility]::Visible
         $btnDisableMicrog.Visibility = [System.Windows.Visibility]::Visible
     } else {
-        $microgBadge.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#F2F4F7')
-        $microgBadgeText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#475467')
+        $microgBadge.Background = Get-PanelBrush $window 'InkDisabled'
         $microgBadgeText.Text = Get-GesherText 'cp_microg_disabled'
         $btnEnableMicrog.Visibility = [System.Windows.Visibility]::Visible
         $btnGoogleLogin.Visibility = [System.Windows.Visibility]::Collapsed
@@ -612,14 +804,12 @@ function Update-StoreView($installed) {
     if ($script:ViewState.Store -eq $hasStore) { return }
     $script:ViewState.Store = $hasStore
     if ($hasStore) {
-        $storeBadge.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#ECFDF3')
-        $storeBadgeText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#027A48')
+        $storeBadge.Background = Get-PanelBrush $window 'String'
         $storeBadgeText.Text = Get-GesherText 'cp_store_installed'
         $btnInstallStore.Visibility = [System.Windows.Visibility]::Collapsed
         $btnOpenStore.Visibility = [System.Windows.Visibility]::Visible
     } else {
-        $storeBadge.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#F2F4F7')
-        $storeBadgeText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#475467')
+        $storeBadge.Background = Get-PanelBrush $window 'InkDisabled'
         $storeBadgeText.Text = Get-GesherText 'cp_store_not_installed'
         $btnInstallStore.Visibility = [System.Windows.Visibility]::Visible
         $btnOpenStore.Visibility = [System.Windows.Visibility]::Collapsed
@@ -648,12 +838,12 @@ function Get-PanelAppIcon([string] $path, [string] $stamp, [hashtable] $icons) {
 }
 
 # Rebuild the list only when its contents change, keeping unchanged icons decoded.
-function Update-AppsView($installed) {
+function Update-AppsView($installed, [hashtable] $ReadStamps = $null) {
     $appFiles = [System.Collections.Generic.List[string]]::new()
     $watched = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $iconStamps = @{}
+    $iconStamps[$icoFile] = Get-FileStamp $icoFile $ReadStamps
     $defaultIco = if (Test-Path -LiteralPath $icoFile) { $icoFile } else { $null }
-    $iconStamps[$icoFile] = Get-FileStamp $icoFile
     $appFiles.Add($icoFile)
     [void]$watched.Add($icoFile)
     $signature = @(foreach ($app in $installed) {
@@ -664,7 +854,7 @@ function Update-AppsView($installed) {
             if ($path -and $watched.Add([string]$path)) { $appFiles.Add([string]$path) }
         }
         if ($app.IconPath -and -not $iconStamps.ContainsKey($app.IconPath)) {
-            $iconStamps[$app.IconPath] = Get-FileStamp $app.IconPath
+            $iconStamps[$app.IconPath] = Get-FileStamp $app.IconPath $ReadStamps
         }
         "$($app.Package)`t$($app.Label)`t$($app.IconPath)`t$(if ($app.IconPath) { $iconStamps[$app.IconPath] })`t$($app.Launchable)"
     }) -join "`n"
@@ -693,6 +883,8 @@ function Update-AppsView($installed) {
         $items.Add([PSCustomObject]@{
             Package = $app.Package
             Label = $app.Label
+            # גשר המיתרים: שם החבילה מופיע מתחת לשם רק כשהוא מוסיף מידע
+            PackageVisibility = if ([string]$app.Label -ceq [string]$app.Package) { [System.Windows.Visibility]::Collapsed } else { [System.Windows.Visibility]::Visible }
             IconImage = $imgSource
             SeparateWindows = $separateApps.Contains([string]$app.Package)
             LaunchVisibility = if ($app.Launchable) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
@@ -701,6 +893,7 @@ function Update-AppsView($installed) {
         })
     }
     $appsList.ItemsSource = $items
+    if (Get-Command Update-AppsFilter -ErrorAction SilentlyContinue) { Update-AppsFilter }
     # Retain only icons used by the current view; removed apps release their entries.
     $script:ViewState.Icons = $icons
     $script:ViewState.AppsSignature = $signature
@@ -708,19 +901,37 @@ function Update-AppsView($installed) {
 
 # Full re-evaluation; used at load, after every panel action and when live refresh sees a change.
 function Refresh-Dashboard {
+    # Subscribe before the first snapshot. Only the setup notification already covered
+    # by that snapshot may be ignored; changes during the read must remain dirty.
+    if ($script:MetadataMonitor -and $script:MetadataMonitor.WatcherCount -eq 0) {
+        Update-PanelMetadataWatch
+        if ($script:MetadataMonitor.WatcherCount -gt 0) {
+            $script:LiveState.IgnoreChangedGeneration = $script:MetadataMonitor.Generation
+        }
+    }
     $generation = if ($script:MetadataMonitor) { $script:MetadataMonitor.Generation } else { 0 }
-    # Stamps precede reads so notifications or visible recovery notice a change during the read.
+    # State and per-path app stamps precede their reads so visible recovery also
+    # notices changes during a read when no notification arrives. App paths are
+    # discovered by this refresh, so serialize the captured stamps only after
+    # discovery instead of comparing the previous view's path set with the new one.
     $stateStamp = Get-StateStamp
-    $appsStamp = Get-AppFilesStamp
+    $appReadStamps = @{}
     # A transient read/render failure must leave a retry pending even when the files have
     # stopped changing. Commit the observed stamps only after the whole refresh succeeds.
     if (-not $script:LiveState.PendingSince) { Request-PanelMetadataRefresh }
     Update-DeviceView (Get-DeviceStatus)
     Update-MicrogView (Get-MicrogStatus)
-    $installed = Get-InstalledApps
+    if (Get-Command Update-CameraView -ErrorAction SilentlyContinue) { Update-CameraView }
+    if (Get-Command Update-WebView -ErrorAction SilentlyContinue) { Update-WebView }
+    if (Get-Command Update-LocationHint -ErrorAction SilentlyContinue) { Update-LocationHint }
+    $installed = Get-InstalledApps $appReadStamps
     Update-StoreView $installed
-    Update-AppsView $installed
+    Update-AppsView $installed $appReadStamps
+    $appsStamp = Get-AppFilesStamp $appReadStamps
     Update-PanelMetadataWatch
+    if ($null -eq $script:LiveState.Stamp -and -not (Test-PanelMetadataVisible)) {
+        $script:LiveState.InitialShowPending = $true
+    }
     $script:LiveState.Stamp = $stateStamp
     $script:LiveState.AppsStamp = $appsStamp
     $script:LiveState.RecoveryAt = [DateTime]::UtcNow.AddMilliseconds($script:LiveRefreshRecoveryMs)
@@ -753,6 +964,7 @@ function Invoke-LiveRefreshTick {
         Refresh-Dashboard
         return
     }
+    $live.InitialShowPending = $false
     $now = [DateTime]::UtcNow
     if (-not $live.RecoveryAt -or $now -ge $live.RecoveryAt) {
         $live.RecoveryAt = $now.AddMilliseconds($script:LiveRefreshRecoveryMs)
@@ -773,6 +985,7 @@ function Invoke-LiveRefreshTick {
 function Invoke-PanelHeartbeat {
     if ($script:ActionState.Closed) { return }
     try { Complete-PanelAction } catch { }
+    try { Clear-PanelSpecialAccessWorkers } catch { }
     try { Invoke-PanelRequest } catch { }
     try { Invoke-PanelUpdateTick } catch {
         Set-PanelUpdateStatus 'cp_update_check_failed' @() $_.Exception.Message
@@ -797,6 +1010,57 @@ function Read-PanelRequest {
     return $text.Trim()
 }
 
+# The package and result token are one immutable record (ControlCenter.publishRequest).
+# A legacy single-line record has no embedded token; its old result files are taken
+# only after its details become the owned visit.
+function ConvertFrom-QueuedPanelRequest([string] $text) {
+    if ($null -eq $text -or $text.Length -gt 1024) { return $null }
+    $lines = @($text -split "`r?`n")
+    while ($lines.Count -gt 1 -and $lines[-1] -eq '') { $lines = @($lines[0..($lines.Count - 2)]) }
+    if ($lines.Count -gt 2) { return $null }
+    $package = ConvertFrom-PanelRequest $lines[0]
+    $token = if ($lines.Count -eq 2) { $lines[1] } else { '' }
+    if ($token -and ($token -cnotmatch '^[0-9a-f]{32}$' -or -not $package)) { return $null }
+    return [PSCustomObject]@{
+        Package = $(if ($package) { $package.Package } else { $null })
+        Tokens = [string[]]$(if ($token) { @($token) } else { @() })
+    }
+}
+
+# Imports the old server's one-file protocol without a peek/take split. The renamed
+# file is now immutable and belongs to the queue even when a different app is shown.
+function Import-LegacyPanelRequest {
+    if (-not (Test-Path -LiteralPath $script:PanelRequestFile)) { return }
+    if (-not (Test-Path -LiteralPath $script:PanelRequestsDir)) {
+        [void](New-Item -ItemType Directory -Path $script:PanelRequestsDir -Force)
+    }
+    if (@(Get-ChildItem -LiteralPath $script:PanelRequestsDir -Filter '*.request' -File).Count -ge 32) { return }
+    $name = '{0:D19}-legacy-{1}.request' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), [guid]::NewGuid().ToString('N')
+    $owned = Join-Path $script:PanelRequestsDir $name
+    try { Move-Item -LiteralPath $script:PanelRequestFile -Destination $owned -ErrorAction Stop } catch { }
+}
+
+# Claims one complete request; filtering reads an immutable filename, so another
+# publisher cannot replace the inspected package with a different package's token.
+# Reopen can briefly create two consumers: only the successful rename owns a visit.
+function Receive-PanelRequest([string] $Package = '') {
+    Import-LegacyPanelRequest
+    if (-not (Test-Path -LiteralPath $script:PanelRequestsDir)) { return $null }
+    foreach ($file in @(Get-ChildItem -LiteralPath $script:PanelRequestsDir -Filter '*.request' -File | Sort-Object Name)) {
+        try { $request = ConvertFrom-QueuedPanelRequest ([IO.File]::ReadAllText($file.FullName)) } catch { continue }
+        if ($Package -and (-not $request -or $request.Package -cne $Package)) { continue }
+        $taken = "$($file.FullName).$([guid]::NewGuid().ToString('N')).taken"
+        try { Move-Item -LiteralPath $file.FullName -Destination $taken -ErrorAction Stop } catch { continue }
+        # The selected record is immutable. The successful rename owns the parsed
+        # value too; a second read adds I/O and can lose the visit on a transient error.
+        Remove-Item -LiteralPath $taken -Force -ErrorAction SilentlyContinue
+        # Malformed legacy records still raise the main panel, as the old protocol did.
+        if (-not $request) { $request = [PSCustomObject]@{ Package = $null; Tokens = [string[]]@() } }
+        return $request
+    }
+    return $null
+}
+
 # packages.list's install and update times (milliseconds since 1970, UTC), as local dates.
 function Get-AppInstallTimes([string] $pkg) {
     $packagesFile = Join-Path $root 'data/system/packages.list'
@@ -816,13 +1080,272 @@ function Get-AppInstallTimes([string] $pkg) {
     return $null
 }
 
-function Show-AppInfoDialog([string] $pkg) {
+# Android Settings' special app access switches the App info shows (SpecialAccess.java):
+# the app-op's public name and its label. The device lists only those the app requests.
+$script:SpecialAccessLabels = [ordered]@{
+    'android:system_alert_window' = 'cp_access_overlay'
+    'android:request_install_packages' = 'cp_access_install'
+    'android:write_settings' = 'cp_access_write_settings'
+    'android:get_usage_stats' = 'cp_access_usage'
+}
+$script:SpecialAccessTimeoutMs = 120000
+# Background queries whose dialog closed before they answered; the live timer disposes them.
+$script:OrphanSpecialAccessWorkers = [Collections.Generic.List[object]]::new()
+
+# The device's answer (gesher-app special-access): "special-access<TAB>op<TAB>allowed|denied"
+# lines, with "<TAB>fixed" when the switch cannot change it, among the launcher's other
+# output. Unknown switches are left out.
+function ConvertFrom-SpecialAccessOutput([string[]] $lines) {
+    $switches = [Collections.Generic.List[object]]::new()
+    foreach ($line in $lines) {
+        if ($line -cmatch '^special-access\t(android:[a-z_]+)\t(allowed|denied)(\tfixed)?\s*$' -and
+                @($script:SpecialAccessLabels.Keys) -ccontains $Matches[1]) {
+            $switches.Add([PSCustomObject]@{ Op = $Matches[1]; Allowed = ($Matches[2] -eq 'allowed'); Fixed = [bool]$Matches[3] })
+        }
+    }
+    return $switches.ToArray()
+}
+
+# Runs gesher-app special-access in its own process (the script ends with exit), hidden;
+# the device authenticates it as the host shell. Returns its exit code and output lines.
+# Runs in a background runspace for the dialog (Start-PanelSpecialAccess): never on the UI thread.
+function Invoke-PanelSpecialAccess([string[]] $arguments,
+        [ValidateSet('special-access', 'settings-shown', 'settings-closed', 'accounts', 'remove-account')] [string] $command = 'special-access') {
+    $appScript = Join-Path $here 'gesher-app.ps1'
+    $system = [Environment]::GetFolderPath('System')
+    $info = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'))
+    # Every argument was checked against a fixed pattern: no quoting is needed.
+    $info.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $appScript + '" ' + $command + ' ' + ($arguments -join ' ')
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($script:SpecialAccessTimeoutMs)) {
+            # The launcher's dalvikvm is a child of this PowerShell: end the whole tree.
+            try {
+                $kill = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $system 'taskkill.exe'), "/PID $($process.Id) /T /F")
+                $kill.UseShellExecute = $false; $kill.CreateNoWindow = $true
+                $killer = [System.Diagnostics.Process]::Start($kill)
+                $null = $killer.WaitForExit(10000); $killer.Dispose()
+            } catch { }
+            try { if (-not $process.HasExited) { $process.Kill() } } catch { }
+            return [PSCustomObject]@{ ExitCode = -1; Lines = @() }
+        }
+        $process.WaitForExit()
+        $null = $errors.Result
+        return [PSCustomObject]@{ ExitCode = $process.ExitCode; Lines = @($output.Result -split "`r?`n") }
+    } finally { $process.Dispose() }
+}
+
+# Starts Invoke-PanelSpecialAccess in a background runspace; poll it with
+# Test-PanelSpecialAccessDone and take its answer with Receive-PanelSpecialAccess.
+function Start-PanelSpecialAccess([string[]] $arguments, [string] $command = 'special-access') {
+    $powerShell = [PowerShell]::Create()
+    try {
+        $body = "param(`$here, `$timeout, `$arguments, `$command)`n`$script:SpecialAccessTimeoutMs = `$timeout`n" +
+            "function Invoke-PanelSpecialAccess {`n$((Get-Command Invoke-PanelSpecialAccess).Definition)`n}`n" +
+            "Invoke-PanelSpecialAccess `$arguments `$command"
+        $null = $powerShell.AddScript($body).AddArgument($here).AddArgument($script:SpecialAccessTimeoutMs).AddArgument([string[]]$arguments).AddArgument($command)
+        return [PSCustomObject]@{ PowerShell = $powerShell; Handle = $powerShell.BeginInvoke() }
+    } catch {
+        $powerShell.Dispose()
+        throw
+    }
+}
+
+function Test-PanelSpecialAccessDone($worker) {
+    return [bool]$worker.Handle.IsCompleted
+}
+
+# A diagnostic line in logs\control-panel.log; never fails the caller.
+function Write-PanelLog([string] $message) {
+    try {
+        $directory = Split-Path -Parent $script:PanelLogFile
+        if (-not (Test-Path -LiteralPath $directory)) { [void](New-Item -ItemType Directory -Path $directory) }
+        [IO.File]::AppendAllText($script:PanelLogFile,
+            "$([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss')) $message`r`n", [Text.UTF8Encoding]::new($false))
+    } catch { }
+}
+
+function Receive-PanelSpecialAccess($worker) {
+    try {
+        $results = @($worker.PowerShell.EndInvoke($worker.Handle))
+        foreach ($failure in @($worker.PowerShell.Streams.Error)) { Write-PanelLog "special access: $failure" }
+        $last = if ($results.Count) { $results[-1] } else { $null }
+        if ($last -and $last.PSObject.Properties['ExitCode']) { return $last }
+        Write-PanelLog 'special access: the background query returned no result'
+    } catch { Write-PanelLog "special access: $($_.Exception.Message)" }
+    finally { try { $worker.PowerShell.Dispose() } catch { } }
+    return [PSCustomObject]@{ ExitCode = -1; Lines = @() }
+}
+
+# Disposes background queries of closed dialogs once they have finished.
+function Clear-PanelSpecialAccessWorkers {
+    foreach ($worker in @($script:OrphanSpecialAccessWorkers)) {
+        if (Test-PanelSpecialAccessDone $worker) {
+            $null = Receive-PanelSpecialAccess $worker
+            [void]$script:OrphanSpecialAccessWorkers.Remove($worker)
+        }
+    }
+    if ($script:PanelVisitReports -and $script:PanelVisitReports.Count) { Update-PanelVisitReports }
+}
+
+function Test-PanelPackageName([string] $pkg) {
+    return $pkg -cmatch '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$' -and $pkg.Length -le 255
+}
+
+function Test-PanelSpecialAccessOp([string] $op) {
+    # The ordered table's lookup ignores case; the device's op names do not.
+    return @($script:SpecialAccessLabels.Keys) -ccontains $op
+}
+
+# A query's answer: the switches (one array, possibly empty: an app requesting none), or
+# $null when the device could not answer.
+function Read-AppSpecialAccessResult($result) {
+    if ($null -eq $result -or $result.ExitCode -ne 0) { return $null }
+    return ,@(ConvertFrom-SpecialAccessOutput $result.Lines)
+}
+
+# A change's answer: the switch's state afterwards, or $null on failure.
+function Read-SetSpecialAccessResult($result, [string] $op) {
+    if ($null -eq $result -or $result.ExitCode -ne 0) { return $null }
+    $answer = @(ConvertFrom-SpecialAccessOutput $result.Lines) | Where-Object { $_.Op -ceq $op } | Select-Object -First 1
+    if (-not $answer) { return $null }
+    return [bool]$answer.Allowed
+}
+
+# Synchronous forms (diagnostics and tests; the dialog uses the background worker).
+function Get-AppSpecialAccess([string] $pkg) {
+    if (-not (Test-PanelPackageName $pkg)) { return $null }
+    return Read-AppSpecialAccessResult (Invoke-PanelSpecialAccess @($pkg))
+}
+
+function Set-AppSpecialAccess([string] $pkg, [string] $op, [bool] $allow) {
+    if (-not (Test-PanelPackageName $pkg) -or -not (Test-PanelSpecialAccessOp $op)) { return $null }
+    return Read-SetSpecialAccessResult (Invoke-PanelSpecialAccess @($pkg, $op, $(if ($allow) { 'allow' } else { 'deny' }))) $op
+}
+
+# A visit belongs to one exact Control Center process, even if Windows reuses its PID.
+function Get-PanelVisitIdentity {
+    $process = [Diagnostics.Process]::GetCurrentProcess()
+    try { return "$($process.Id)", "$($process.StartTime.ToFileTimeUtc())" }
+    finally { $process.Dispose() }
+}
+
+function Send-PanelSettingsShown([string[]] $tokens) {
+    if (-not $tokens.Count) { return }
+    $script:PanelVisitReports.Enqueue(@{
+        Command = 'settings-shown'; Arguments = @(Get-PanelVisitIdentity) + $tokens
+        Mutations = @(); Worker = $null; RetryAfter = [DateTime]::MinValue
+    })
+}
+
+function Send-PanelSettingsClosed([string[]] $tokens, [object[]] $mutations = @()) {
+    if (-not $tokens.Count) { return }
+    $script:PanelVisitReports.Enqueue(@{
+        Command = 'settings-closed'; Arguments = @(Get-PanelVisitIdentity) + $tokens
+        Mutations = $mutations; Worker = $null; RetryAfter = [DateTime]::MinValue
+    })
+}
+
+# Keep reports ordered and retry transport failures while the host is alive. A
+# visit's close is sent only after every settings write from that dialog returned.
+function Update-PanelVisitReports {
+    $report = $script:PanelVisitReports.Peek()
+    if ($report.Worker) {
+        if (-not (Test-PanelSpecialAccessDone $report.Worker)) { return }
+        $result = Receive-PanelSpecialAccess $report.Worker
+        $report.Worker = $null
+        # An absent device has no waiting request. An older server has no shown API.
+        if ($result.ExitCode -in 0, 3, 4) {
+            $null = $script:PanelVisitReports.Dequeue()
+            return
+        }
+        Write-PanelLog "$($report.Command): delivery failed ($($result.ExitCode))"
+        $report.RetryAfter = [DateTime]::UtcNow.AddSeconds(1)
+    }
+    if ($report.RetryAfter -gt [DateTime]::UtcNow) { return }
+    foreach ($mutation in $report.Mutations) {
+        if (-not (Test-PanelSpecialAccessDone $mutation)) { return }
+    }
+    $report.Worker = Start-PanelSpecialAccess $report.Arguments $report.Command
+}
+
+# The panel window is already closed; give a committed choice its terminal report
+# before the host process exits. A failed device cannot leave this process waiting.
+function Complete-PanelVisitReportsOnExit([int] $timeoutMs = (2 * $script:SpecialAccessTimeoutMs + 1000)) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($script:PanelVisitReports.Count -gt 0 -and $watch.ElapsedMilliseconds -lt $timeoutMs) {
+        try { Update-PanelVisitReports } catch { Write-PanelLog "closing Settings visit: $($_.Exception.Message)" }
+        if ($script:PanelVisitReports.Count) { Start-Sleep -Milliseconds 50 }
+    }
+}
+
+# A request from the system server: one package name. $null for anything else.
+function ConvertFrom-PanelRequest([string] $text) {
+    if ($null -eq $text) { return $null }
+    if ($text -cmatch '^([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+)$' -and $Matches[1].Length -le 255) {
+        return [PSCustomObject]@{ Package = $Matches[1] }
+    }
+    return $null
+}
+
+# Takes the result tokens of the requests waiting for this package's details: each a file
+# named by its token, holding the package. Taken files are removed (reported on close).
+function Receive-PanelResultTokens([string] $pkg) {
+    $tokens = [Collections.Generic.List[string]]::new()
+    if (-not $pkg -or -not (Test-Path -LiteralPath $script:PanelResultsDir)) { return $tokens.ToArray() }
+    foreach ($file in @(Get-ChildItem -LiteralPath $script:PanelResultsDir -File -ErrorAction SilentlyContinue)) {
+        if ($file.Name -cnotmatch '^[0-9a-f]{32}$') { continue }
+        try { $owner = [IO.File]::ReadAllText($file.FullName).Trim() } catch { continue }
+        if ($owner -cne $pkg) { continue }
+        # The device may be reading the file: retry briefly. A token is reported even if its
+        # file stays; the device answers each token once and removes its file then.
+        foreach ($attempt in 1..5) {
+            try { [IO.File]::Delete($file.FullName); break } catch { Start-Sleep -Milliseconds 20 }
+        }
+        $tokens.Add($file.Name)
+    }
+    return $tokens.ToArray()
+}
+
+# Records the package whose details are shown for a request ($null: none), for
+# ControlCenter.publishRequest. Written before the request is taken.
+function Set-PanelShowing([string] $pkg) {
+    try {
+        if ($pkg) { [IO.File]::WriteAllText($script:PanelShowingFile, $pkg) }
+        elseif (Test-Path -LiteralPath $script:PanelShowingFile) { [IO.File]::Delete($script:PanelShowingFile) }
+    } catch { Write-PanelLog "showing marker: $($_.Exception.Message)" }
+}
+
+# Adds result tokens to the details shown, once each.
+function Add-PanelShowingTokens([string[]] $tokens) {
+    $added = [Collections.Generic.List[string]]::new()
+    foreach ($token in $tokens) {
+        if ($token -and -not $script:ShowingTokens.Contains($token)) {
+            $script:ShowingTokens.Add($token)
+            $added.Add($token)
+        }
+    }
+    if ($script:SettingsVisitVisible) { Send-PanelSettingsShown $added.ToArray() }
+}
+
+# FromList: the user opened it from the app list, rather than an app from Settings' screens.
+function Show-AppInfoDialog([string] $pkg, [switch] $FromList) {
     $item = $appsList.ItemsSource | Where-Object { $_.Package -eq $pkg } | Select-Object -First 1
     if (-not $item) {
         Refresh-Dashboard
         $item = $appsList.ItemsSource | Where-Object { $_.Package -eq $pkg } | Select-Object -First 1
     }
     if (-not $item) { return }
+    if ($appsList) {
+        if ($appsList.PSObject.Properties['SelectedItem']) { $appsList.SelectedItem = $item }
+        if ($appsList.PSObject.Methods['ScrollIntoView']) { $appsList.ScrollIntoView($item) }
+    }
     $label = if ($item.Label) { [string]$item.Label } else { $pkg }
     $lines = @()
     $times = Get-AppInstallTimes $pkg
@@ -831,40 +1354,74 @@ function Show-AppInfoDialog([string] $pkg) {
         if ($times[1] -and $times[1] -ne $times[0]) { $lines += Get-GesherText 'cp_app_info_updated' @($times[1]) }
     }
     $message = if ($lines.Count -gt 0) { $lines -join "`n" } else { $label }
-    $uninstall = Show-ModernConfirmDialog `
+    # The dialog opens at once; the device's switches load in the background. From the
+    # app list, a stopped device is not started for them (the dialog says so).
+    $null = Show-ModernConfirmDialog `
         -Title $label `
         -SubTitle $pkg `
         -Message $message `
-        -Detail (Get-GesherText 'cp_app_info_detail') `
-        -ConfirmText (Get-GesherText 'cp_btn_uninstall') `
+        -Detail (Get-GesherText $(if ($FromList) { 'cp_app_info_detail_list' } else { 'cp_app_info_detail' })) `
         -CancelText (Get-GesherText 'cp_app_info_close') `
         -IconImage $item.IconImage `
-        -CancelIsDefault
-    if ($uninstall) { & $script:OnAppUninstall $pkg }
+        -SpecialAccessPackage $pkg `
+        -CloseOnly
 }
 
 # Shows a pending request: brings the panel to the front and, for a package, its details.
+# The details shown and the result tokens of the requests they answer: a request for the
+# app already shown joins it instead of opening the details again after they close.
 $script:ShowingAppInfo = $false
+$script:ShowingPackage = $null
+$script:ShowingTokens = [Collections.Generic.List[string]]::new()
+$script:SettingsVisitVisible = $false
+$script:SettingsVisitMutations = @()
+$script:PanelVisitReports = [Collections.Generic.Queue[hashtable]]::new()
 function Invoke-PanelRequest {
     # Another start signalled: come to the front even while busy or showing a dialog.
     $raise = $false
     if ($script:PanelShowEvent) { try { $raise = $script:PanelShowEvent.WaitOne(0) } catch { } }
-    # The dialog runs a nested message loop in which this timer keeps ticking; an action
-    # in progress keeps the request until it ends.
+    # The dialog runs a nested message loop in which this timer keeps ticking.
     $request = $null
-    if (-not $script:IsBusy -and -not $script:ShowingAppInfo) { $request = Read-PanelRequest }
+    if ($script:ShowingAppInfo -and $script:ShowingPackage -and -not $script:IsBusy) {
+        # Only immutable records for this dialog join it; other packages stay queued.
+        # Bound dispatcher work even if tokenless callers keep refilling the queue.
+        for ($claimed = 0; $claimed -lt 32; $claimed++) {
+            $joined = Receive-PanelRequest $script:ShowingPackage
+            if (-not $joined) { break }
+            Add-PanelShowingTokens $joined.Tokens
+            $raise = $true
+        }
+        Add-PanelShowingTokens (Receive-PanelResultTokens $script:ShowingPackage)
+    } elseif (-not $script:IsBusy -and -not $script:ShowingAppInfo) {
+        $request = Receive-PanelRequest
+    }
     if ($null -ne $request) { $raise = $true }
     if (-not $raise) { return }
     if ($window.WindowState -eq [System.Windows.WindowState]::Minimized) {
         $window.WindowState = [System.Windows.WindowState]::Normal
     }
-    # Topmost on and off: Windows lets a background process raise its own window that way.
     $window.Topmost = $true
     $window.Topmost = $false
     $null = $window.Activate()
-    if ($request -match '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$') {
+    if ($request -and $request.Package) {
         $script:ShowingAppInfo = $true
-        try { Show-AppInfoDialog $request } finally { $script:ShowingAppInfo = $false }
+        $script:ShowingPackage = $request.Package
+        $script:ShowingTokens.Clear()
+        # Only legacy publishers use this marker; queue ownership never depends on it.
+        Set-PanelShowing $request.Package
+        Add-PanelShowingTokens $request.Tokens
+        Add-PanelShowingTokens (Receive-PanelResultTokens $request.Package)
+        try { Show-AppInfoDialog $request.Package }
+        finally {
+            $tokens = $script:ShowingTokens.ToArray()
+            $script:ShowingTokens.Clear()
+            $script:ShowingPackage = $null
+            $script:ShowingAppInfo = $false
+            $script:SettingsVisitVisible = $false
+            Set-PanelShowing $null
+            if ($tokens.Count) { Send-PanelSettingsClosed $tokens $script:SettingsVisitMutations }
+            $script:SettingsVisitMutations = @()
+        }
     }
 }
 
@@ -876,6 +1433,8 @@ function New-PanelUpdateState($currentVersion, $preferences) {
         Preferences = $preferences; ChangingPreference = $false
         Release = $null; Download = $null; Worker = $null; Installer = $null
         PromptPending = $false; StatusKey = 'cp_update_ready'; StatusValues = @(); Detail = ''
+        # גשר המיתרים: עדכון שהורד ויותקן לבד כשאין אפליקציה פתוחה
+        AutoInstallPending = $false
     }
 }
 
@@ -905,9 +1464,12 @@ function Update-PanelUpdateView {
     $btnReopenPanel.Visibility = if ($state.Phase -eq 'Completed') { 'Visible' } else { 'Collapsed' }
     $updateProgress.Visibility = if ($working -or $state.Phase -eq 'Installing') { 'Visible' } else { 'Collapsed' }
     $automaticUpdateChecks.IsEnabled = -not $installing
+    $automaticUpdateInstall.IsEnabled = -not $installing
     $state.ChangingPreference = $true
-    try { $automaticUpdateChecks.IsChecked = [bool]$state.Preferences.AutomaticChecks }
-    finally { $state.ChangingPreference = $false }
+    try {
+        $automaticUpdateChecks.IsChecked = [bool]$state.Preferences.AutomaticChecks
+        $automaticUpdateInstall.IsChecked = [bool]$state.Preferences.AutomaticInstall
+    } finally { $state.ChangingPreference = $false }
 }
 
 function New-PanelUpdateWorker([string] $operation, $release, [bool] $automatic = $false) {
@@ -917,7 +1479,7 @@ function New-PanelUpdateWorker([string] $operation, $release, [bool] $automatic 
         # AddArgument passes data, including paths and release metadata, without
         # interpreting it as PowerShell source. The runspace never sees WPF objects.
         $work = {
-            param($helper, $operation, $installDirectory, $destination, $release, $token)
+            param($helper, $operation, $installDirectory, $destination, $release, $token, $silent)
             $ErrorActionPreference = 'Stop'
             . $helper
             if ($operation -eq 'Check') {
@@ -925,14 +1487,14 @@ function New-PanelUpdateWorker([string] $operation, $release, [bool] $automatic 
             } elseif ($operation -eq 'Download') {
                 Receive-GesherUpdate -Release $release -DestinationDirectory $destination -CancellationToken $token
             } elseif ($operation -eq 'Install') {
-                Start-GesherUpdateInstaller -Download $release -InstallDirectory $installDirectory -CancellationToken $token
+                Start-GesherUpdateInstaller -Download $release -InstallDirectory $installDirectory -CancellationToken $token -Silent:$silent
             } else {
                 throw 'Unknown update operation.'
             }
         }
         $null = $powerShell.AddScript($work.ToString()).AddArgument((Join-Path $here 'gesher-update.ps1')).
             AddArgument($operation).AddArgument($here).AddArgument((Join-Path $script:UpdateDirectory 'downloads')).
-            AddArgument($release).AddArgument($cancellation.Token)
+            AddArgument($release).AddArgument($cancellation.Token).AddArgument(($operation -eq 'Install' -and $automatic))
         $handle = $powerShell.BeginInvoke()
         return [PSCustomObject]@{
             PowerShell = $powerShell; Handle = $handle; Cancellation = $cancellation
@@ -973,6 +1535,7 @@ function Start-PanelUpdateCheck([switch] $Automatic) {
     try {
         $preferences = [PSCustomObject]@{
             AutomaticChecks = [bool]$state.Preferences.AutomaticChecks
+            AutomaticInstall = [bool]$state.Preferences.AutomaticInstall
             LastCheckUtc = $now.ToString('o')
         }
         # Record attempts before network work, including failed attempts. Manual
@@ -1042,7 +1605,8 @@ function Complete-PanelUpdateWorker([switch] $Wait) {
             # approved and started. Never kill setup or delete its running image.
             $state.Installer = $result[0]
             $state.Phase = 'Installing'
-            Set-PanelUpdateStatus 'cp_update_installing'
+            if ($worker.Automatic) { Set-PanelUpdateStatus 'cp_update_installing_silent' @($state.Release.Version) }
+            else { Set-PanelUpdateStatus 'cp_update_installing' }
         } else {
             if ($state.Closed -or $cancelled) {
                 Remove-PanelUpdateDownload $state.Download
@@ -1093,11 +1657,17 @@ function Complete-PanelUpdateWorker([switch] $Wait) {
             $state.Phase = 'Available'; Set-PanelUpdateStatus 'cp_update_download_failed'
         } else {
             $state.Download = $download
-            $state.Phase = 'Ready'; $state.PromptPending = $true
+            $state.Phase = 'Ready'
+            # גשר המיתרים: בהתקנה אוטומטית אין חלון אישור. הטיק מתקין כשאין אפליקציה פתוחה
+            if ($state.Preferences.AutomaticInstall) { $state.AutoInstallPending = $true } else { $state.PromptPending = $true }
             Set-PanelUpdateStatus 'cp_update_download_ready' @($state.Release.Version)
         }
     }
     Update-PanelUpdateView
+    # גשר המיתרים: בהתקנה אוטומטית ההורדה מתחילה לבד כשנמצא עדכון
+    if ($worker.Operation -eq 'Check' -and $state.Phase -eq 'Available' -and $state.Preferences.AutomaticInstall -and -not $state.Closed) {
+        Start-PanelUpdateDownload
+    }
 }
 
 function Set-PanelInstallationBusy([bool] $busy) {
@@ -1122,14 +1692,19 @@ function Show-ModernConfirmDialog {
         [string] $SubTitle = $null,
         # Enter closes instead of confirming: for a dialog another app raised (App info),
         # where the user may be typing elsewhere when it takes the focus.
-        [switch] $CancelIsDefault
+        [switch] $CancelIsDefault,
+        # App info: the package whose special access switches load in the background.
+        [string] $SpecialAccessPackage = $null,
+        # App details can host settings controls without offering an approving action.
+        [switch] $CloseOnly
     )
 
-    $badgeBg = if ($IsDanger) { '#FEE4E2' } elseif ($IsWarning) { '#FEF0C7' } else { '#F2F4F7' }
-    $badgeFg = if ($IsDanger) { '#D92D20' } elseif ($IsWarning) { '#DC6803' } else { '#344054' }
+    # גשר המיתרים: התג בצבעים של המצב (בהיר, כהה או ניגודיות גבוהה). אדום רק לפעולה הרסנית.
+    $badgeRole = if ($IsDanger) { 'Danger' } else { 'Brand' }
+    $badgeGlyphRole = if ($IsDanger) { 'OnDanger' } else { 'OnBrand' }
     $btnStyle = if ($IsDanger) { 'DangerActionButton' } else { 'PrimaryButton' }
 
-    $dialog = New-PanelView 'confirm' @{ PanelFlowDirection = [System.Windows.FlowDirection]$flowDirection; PanelBadgeBackground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($badgeBg) }
+    $dialog = New-PanelView 'confirm' @{ PanelFlowDirection = [System.Windows.FlowDirection]$flowDirection }
     $dialog.Resources['PanelConfirmStyle'] = $dialog.Resources[$btnStyle]
     # Set literal strings after XAML loading: XML attributes normalize newlines
     # and tabs, and XAML can interpret a leading brace as a markup extension.
@@ -1149,6 +1724,126 @@ function Show-ModernConfirmDialog {
     $dialog.Owner = $window
     if ($window.Icon) { $dialog.Icon = $window.Icon }
 
+    if ($SpecialAccessPackage) {
+        # The switches load and change in background runspaces; a timer of the dialog takes
+        # their answers on the UI thread. A switch is disabled while its change is pending.
+        $accessState = @{ Query = $null; Pending = @{}; Closed = $false }
+        $switchPanel = $dialog.FindName('SwitchPanel')
+        $switchStatus = $dialog.FindName('SwitchStatus')
+        $switchError = $dialog.FindName('SwitchError')
+        $switchList = $dialog.FindName('SwitchList')
+        $switchPanel.Visibility = 'Visible'
+        $dialog.FindName('SwitchTitle').Text = Get-GesherText 'cp_access_title'
+        $switchStatus.Text = Get-GesherText 'cp_access_loading'
+        $switchStatus.Visibility = 'Visible'
+        $accessTimer = [System.Windows.Threading.DispatcherTimer]::new()
+        $accessTimer.Interval = [TimeSpan]::FromMilliseconds(100)
+        $accessTimer.Add_Tick({
+            if ($accessState.Closed) { return }
+            try {
+            if ($accessState.Query -and (Test-PanelSpecialAccessDone $accessState.Query)) {
+                $switches = Read-AppSpecialAccessResult (Receive-PanelSpecialAccess $accessState.Query)
+                $accessState.Query = $null
+                $switchStatus.Visibility = 'Collapsed'
+                if ($null -eq $switches) {
+                    $switchError.Text = Get-GesherText 'cp_access_unavailable'
+                    $switchError.Visibility = 'Visible'
+                } elseif (@($switches).Count -eq 0) {
+                    $switchPanel.Visibility = 'Collapsed'
+                } else {
+                    foreach ($item in @($switches)) {
+                        $box = [System.Windows.Controls.CheckBox]::new()
+                        $labelText = Get-GesherText $script:SpecialAccessLabels[[string]$item.Op]
+                        $box.Tag = [string]$item.Op
+                        $box.IsChecked = [bool]$item.Allowed
+                        $box.Margin = [System.Windows.Thickness]::new(0, 2, 0, 2)
+                        $box.FontSize = 13
+                        if ($item.Fixed) {
+                            # The device would answer allowed whatever the switch says.
+                            $box.Content = Get-GesherText 'cp_access_fixed' @($labelText)
+                            $box.IsEnabled = $false
+                        } else {
+                            $box.Content = $labelText
+                            $box.Add_Click({
+                                param($sender, $e)
+                                $op = [string]$sender.Tag
+                                $wanted = [bool]$sender.IsChecked
+                                $switchError.Visibility = 'Collapsed'
+                                if ($accessState.Pending.ContainsKey($op)) { $sender.IsChecked = -not $wanted; return }
+                                $sender.IsEnabled = $false
+                                try {
+                                    $arguments = @($SpecialAccessPackage, $op, $(if ($wanted) { 'allow' } else { 'deny' }))
+                                    if ($op -ceq 'android:request_install_packages' -and $script:SettingsVisitVisible -and $script:ShowingTokens.Count) {
+                                        $arguments += @(Get-PanelVisitIdentity)
+                                        $arguments += @($script:ShowingTokens | Select-Object -Last 32)
+                                    }
+                                    $worker = Start-PanelSpecialAccess $arguments
+                                    $accessState.Pending[$op] = @{ Worker = $worker; Box = $sender; Wanted = $wanted }
+                                } catch {
+                                    $sender.IsEnabled = $true
+                                    $sender.IsChecked = -not $wanted
+                                    $switchError.Text = Get-GesherText 'cp_access_failed' @([string]$sender.Content)
+                                    $switchError.Visibility = 'Visible'
+                                }
+                            })
+                        }
+                        [void]$switchList.Children.Add($box)
+                    }
+                }
+            }
+            foreach ($op in @($accessState.Pending.Keys)) {
+                $change = $accessState.Pending[$op]
+                if (-not (Test-PanelSpecialAccessDone $change.Worker)) { continue }
+                $accessState.Pending.Remove($op)
+                $state = Read-SetSpecialAccessResult (Receive-PanelSpecialAccess $change.Worker) $op
+                $change.Box.IsEnabled = $true
+                if ($null -eq $state) {
+                    $change.Box.IsChecked = -not $change.Wanted
+                    $switchError.Text = Get-GesherText 'cp_access_failed' @([string]$change.Box.Content)
+                    $switchError.Visibility = 'Visible'
+                } else {
+                    # What the device answers, not what was asked.
+                    $change.Box.IsChecked = [bool]$state
+                }
+            }
+            } catch {
+                # A failure here must not leave the dialog loading forever or end the panel.
+                Write-PanelLog "special access dialog: $($_.Exception.Message)"
+                $switchStatus.Visibility = 'Collapsed'
+                $switchError.Text = Get-GesherText 'cp_access_unavailable'
+                $switchError.Visibility = 'Visible'
+            }
+        })
+        $dialog.Add_Closed({
+            $accessTimer.Stop()
+            $accessState.Closed = $true
+            # Answers still running are disposed by the live timer once they finish.
+            if ($accessState.Query) { $script:OrphanSpecialAccessWorkers.Add($accessState.Query); $accessState.Query = $null }
+            $mutations = @($accessState.Pending.Values | ForEach-Object { $_.Worker })
+            if ($script:SettingsVisitVisible) { $script:SettingsVisitMutations = $mutations }
+            foreach ($mutation in $mutations) { $script:OrphanSpecialAccessWorkers.Add($mutation) }
+            $accessState.Pending.Clear()
+        })
+        # Nothing runs before the dialog is shown: an error before ShowDialog leaves no
+        # timer or background query behind.
+        $dialog.Add_Loaded({
+            if ($accessState.Closed) { return }
+            if ($script:ShowingPackage -ceq $SpecialAccessPackage) {
+                $script:SettingsVisitVisible = $true
+                Send-PanelSettingsShown $script:ShowingTokens.ToArray()
+            }
+            try { $accessState.Query = Start-PanelSpecialAccess @($SpecialAccessPackage) }
+            catch {
+                Write-PanelLog "special access: $($_.Exception.Message)"
+                $switchStatus.Visibility = 'Collapsed'
+                $switchError.Text = Get-GesherText 'cp_access_unavailable'
+                $switchError.Visibility = 'Visible'
+                return
+            }
+            $accessTimer.Start()
+        })
+    }
+
     $btnConfirm = $dialog.FindName('BtnConfirm')
     $iconContainer = $dialog.FindName('IconContainer')
     $appIconImage = $dialog.FindName('AppIconImage')
@@ -1156,30 +1851,38 @@ function Show-ModernConfirmDialog {
     if ($IconImage) {
         $appIconImage.Source = $IconImage
         $appIconImage.Visibility = [System.Windows.Visibility]::Visible
-        $iconContainer.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#F2F4F7')
+        $iconContainer.Background = [System.Windows.Media.Brushes]::Transparent
+        $iconContainer.CornerRadius = [System.Windows.CornerRadius]::new(0)
     } else {
+        $iconContainer.Background = Get-PanelBrush $dialog $badgeRole
         $iconText = [System.Windows.Controls.TextBlock]::new()
-        $iconText.Text = if ($IsDanger) { [char]0x2716 } elseif ($IsWarning) { [char]0x26A0 } else { [char]0x2139 }
-        $iconText.FontSize = 18
+        $iconText.Text = if ($IsDanger -or $IsWarning) { '!' } else { 'i' }
+        $iconText.FontSize = 20
         $iconText.FontWeight = [System.Windows.FontWeights]::Bold
-        $iconText.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($badgeFg)
+        $iconText.Foreground = Get-PanelBrush $dialog $badgeGlyphRole
         $iconText.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
         $iconText.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
         $iconContainer.Child = $iconText
     }
 
-    $btnConfirm.Add_Click({
-        $dialog.DialogResult = $true
-        $dialog.Close()
-    })
-    if ($CancelIsDefault) {
+    if ($CloseOnly) {
+        $btnConfirm.Visibility = 'Collapsed'
+        $btnConfirm.IsEnabled = $false
+    } else {
+        $btnConfirm.Add_Click({
+            $dialog.DialogResult = $true
+            $dialog.Close()
+        })
+    }
+    if ($CancelIsDefault -or $CloseOnly) {
         $btnCancel = $dialog.FindName('BtnCancel')
         $btnConfirm.IsDefault = $false
         $btnCancel.IsDefault = $true
         $dialog.Add_ContentRendered({ $null = $btnCancel.Focus() })
     }
 
-    return ($dialog.ShowDialog() -eq $true)
+    $confirmed = $dialog.ShowDialog() -eq $true
+    return (-not $CloseOnly -and $confirmed)
 }
 
 function Show-UninstallConfirmDialog([string] $pkg, [string] $label = $pkg, $iconImage = $null) {
@@ -1199,17 +1902,21 @@ function Show-ModernMessageDialog {
     param(
         [Parameter(Mandatory)] [string] $Title,
         [Parameter(Mandatory)] [string] $Message,
-        [bool] $IsError = $false
+        [bool] $IsError = $false,
+        [switch] $About
     )
 
-    $badgeBg = if ($IsError) { '#FEE4E2' } else { '#E0F2FE' }
-    $badgeFg = if ($IsError) { '#D92D20' } else { '#0284C7' }
+    # גשר המיתרים: שגיאה באדום, מידע בצבע המותג, לפי המצב של החלון
+    $badgeRole = if ($IsError) { 'Danger' } else { 'Brand' }
+    $badgeGlyphRole = if ($IsError) { 'OnDanger' } else { 'OnBrand' }
 
-    $dialog = New-PanelView 'message' @{ PanelFlowDirection = [System.Windows.FlowDirection]$flowDirection; PanelBadgeBackground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($badgeBg); PanelBadgeForeground = [System.Windows.Media.BrushConverter]::new().ConvertFromString($badgeFg); PanelMessageSymbol = $(if ($IsError) { '!' } else { 'i' }) }
+    $dialog = New-PanelView 'message' @{ PanelFlowDirection = [System.Windows.FlowDirection]$flowDirection; PanelMessageSymbol = $(if ($IsError) { '!' } else { 'i' }) }
     $dialog.Title = $Title
-    $dialog.FindName('DialogMessage').Text = $Message
+    if ($About) { Set-PanelAboutText $dialog $Message } else { $dialog.FindName('DialogMessage').Text = $Message }
     $dialog.FindName('BtnOk').Content = Get-GesherText 'cp_dialog_ok'
     $dialog.Owner = $window
+    $dialog.Resources['PanelBadgeBackground'] = Get-PanelBrush $dialog $badgeRole
+    $dialog.Resources['PanelBadgeForeground'] = Get-PanelBrush $dialog $badgeGlyphRole
     if ($window.Icon) { $dialog.Icon = $window.Icon }
     $btnOk = $dialog.FindName('BtnOk')
     $btnOk.Add_Click({ $dialog.Close() })
@@ -1225,25 +1932,28 @@ function Confirm-PanelUpdateInstallation {
         -IsWarning
 }
 
-function Start-PanelUpdateInstallation {
+function Start-PanelUpdateInstallation([switch] $Automatic) {
     $state = $script:UpdateState
     if ($state.Closed -or $script:IsBusy -or $state.Worker -or $state.Installer -or
         $state.Phase -ne 'Ready' -or -not $state.Download) { return }
     $state.PromptPending = $false
+    $state.AutoInstallPending = $false
     $state.Phase = 'Confirming'
     Update-PanelUpdateView
     try {
-        if (-not (Confirm-PanelUpdateInstallation) -or $state.Closed) {
+        # גשר המיתרים: התקנה אוטומטית לא שואלת. היא מתחילה רק כשאין אפליקציה פתוחה (הטיק)
+        if ((-not $Automatic -and -not (Confirm-PanelUpdateInstallation)) -or $state.Closed) {
             $state.Phase = 'Ready'
             Update-PanelUpdateView
             return
         }
         $state.Phase = 'Installing'
         Set-PanelInstallationBusy $true
-        Set-PanelUpdateStatus 'cp_update_installing'
+        if ($Automatic) { Set-PanelUpdateStatus 'cp_update_installing_silent' @($state.Release.Version) }
+        else { Set-PanelUpdateStatus 'cp_update_installing' }
         # Revalidating a large downloaded installer can take time on slow disks.
         # Validation and process creation run off the dispatcher as well.
-        $state.Worker = New-PanelUpdateWorker -operation Install -release $state.Download
+        $state.Worker = New-PanelUpdateWorker -operation Install -release $state.Download -automatic ([bool]$Automatic)
     } catch {
         $state.Phase = 'Ready'
         Set-PanelInstallationBusy $false
@@ -1294,6 +2004,35 @@ function Invoke-PanelUpdateTick {
     # before some dashboard actions take IsBusy. Their inactive owner must not
     # start setup; it may resume an application operation after the dialog closes.
     if ($state.PromptPending -and -not $script:IsBusy -and $window.IsActive) { Start-PanelUpdateInstallation }
+    # גשר המיתרים: עדכון שהורד מותקן לבד, אבל רק כשהמכשיר לא פועל, כלומר אין אפליקציה
+    # פתוחה. ההתקנה לא סוגרת אפליקציות של המשתמש.
+    if ($state.AutoInstallPending -and $state.Phase -eq 'Ready' -and -not $script:IsBusy -and
+        -not $state.Worker -and -not $state.Installer) {
+        if ($script:ViewState -and $script:ViewState.Device) {
+            if ($state.StatusKey -ne 'cp_update_waiting_for_apps') {
+                Set-PanelUpdateStatus 'cp_update_waiting_for_apps' @($state.Release.Version)
+                Update-PanelUpdateView
+            }
+        } else { Start-PanelUpdateInstallation -Automatic }
+    }
+}
+
+# גשר המיתרים: ההגדרה "להתקין עדכונים לבד"
+function Set-PanelAutomaticUpdateInstall([bool] $enabled) {
+    $state = $script:UpdateState
+    if ($state.Closed -or $state.ChangingPreference) { return }
+    try {
+        $preferences = [PSCustomObject]@{
+            AutomaticChecks = [bool]$state.Preferences.AutomaticChecks; AutomaticInstall = $enabled
+            LastCheckUtc = $state.Preferences.LastCheckUtc
+        }
+        Save-GesherUpdatePreferences -StateDirectory $script:UpdateDirectory -Preferences $preferences
+        $state.Preferences = $preferences
+        if ($enabled -and $state.Phase -eq 'Available' -and -not $state.Worker) { Start-PanelUpdateDownload }
+        elseif ($enabled -and $state.Phase -eq 'Ready') { $state.PromptPending = $false; $state.AutoInstallPending = $true }
+        elseif (-not $enabled) { $state.AutoInstallPending = $false }
+    } catch { Set-PanelUpdateStatus 'cp_update_preferences_failed' @() $_.Exception.Message }
+    Update-PanelUpdateView
 }
 
 function Set-PanelAutomaticUpdateChecks([bool] $enabled) {
@@ -1301,7 +2040,8 @@ function Set-PanelAutomaticUpdateChecks([bool] $enabled) {
     if ($state.Closed -or $state.ChangingPreference) { return }
     try {
         $preferences = [PSCustomObject]@{
-            AutomaticChecks = $enabled; LastCheckUtc = $state.Preferences.LastCheckUtc
+            AutomaticChecks = $enabled; AutomaticInstall = [bool]$state.Preferences.AutomaticInstall
+            LastCheckUtc = $state.Preferences.LastCheckUtc
         }
         Save-GesherUpdatePreferences -StateDirectory $script:UpdateDirectory -Preferences $preferences
         $state.Preferences = $preferences
@@ -1337,6 +2077,84 @@ $btnInstallUpdate.Add_Click({
 $btnCancelUpdate.Add_Click({ Request-PanelUpdateCancellation })
 $automaticUpdateChecks.Add_Checked({ Set-PanelAutomaticUpdateChecks $true })
 $automaticUpdateChecks.Add_Unchecked({ Set-PanelAutomaticUpdateChecks $false })
+$automaticUpdateInstall.Add_Checked({ Set-PanelAutomaticUpdateInstall $true })
+$automaticUpdateInstall.Add_Unchecked({ Set-PanelAutomaticUpdateInstall $false })
+
+function Update-CameraView {
+    if ($null -eq $cameraImagePickerFallback) { return }
+    $script:UpdatingCameraView = $true
+    try { $cameraImagePickerFallback.IsChecked = [bool](Get-CameraImagePickerEnabled) }
+    finally { $script:UpdatingCameraView = $false }
+}
+
+function Set-PanelCameraImagePickerFallback([bool] $enabled) {
+    if ($script:UpdatingCameraView) { return }
+    try {
+        Set-CameraImagePickerEnabled $enabled
+        $statusMessage.Text = Get-GesherText 'cp_camera_image_picker_saved'
+    } catch {
+        Show-ModernMessageDialog -Title (Get-GesherText 'cp_title') -Message (Get-GesherText 'cp_camera_image_picker_failed' @($_.Exception.Message)) -IsError $true
+        Update-CameraView
+    }
+}
+
+$cameraImagePickerFallback.Add_Checked({ Set-PanelCameraImagePickerFallback $true })
+$cameraImagePickerFallback.Add_Unchecked({ Set-PanelCameraImagePickerFallback $false })
+
+# Windows' location setting, read from the consent store. Returns $true only when a key says Deny
+# (the machine-wide switch, the user's switch, or "desktop apps"); anything unreadable or missing
+# is "not known to be off", so the hint never claims something it did not see.
+function Test-WindowsLocationBlocked {
+    $base = 'Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location'
+    $keys = @(
+        @{ Hive = 'HKLM'; Path = $base },
+        @{ Hive = 'HKCU'; Path = $base },
+        @{ Hive = 'HKCU'; Path = $base + '\NonPackaged' })
+    foreach ($key in $keys) {
+        try {
+            $value = (Get-ItemProperty -LiteralPath ($key.Hive + ':\' + $key.Path) -Name Value -ErrorAction Stop).Value
+            if ([string]$value -eq 'Deny') { return $true }
+        } catch { }
+    }
+    return $false
+}
+
+function Update-LocationHint {
+    if ($null -eq $locationSection) { return }
+    $blocked = $false
+    try { $blocked = [bool](Test-WindowsLocationBlocked) } catch { }
+    $locationSection.Visibility = if ($blocked) { 'Visible' } else { 'Collapsed' }
+}
+
+if ($null -ne $btnLocationSettings) {
+    $btnLocationSettings.Add_Click({
+        try { Start-Process -FilePath 'ms-settings:privacy-location' }
+        catch {
+            Show-ModernMessageDialog -Title (Get-GesherText 'cp_title') -Message (Get-GesherText 'cp_location_open_failed' @($_.Exception.Message)) -IsError $true
+        }
+    })
+}
+
+function Update-WebView {
+    if ($null -eq $webIntentFallback) { return }
+    $script:UpdatingWebView = $true
+    try { $webIntentFallback.IsChecked = [bool](Get-WebIntentFallbackEnabled) }
+    finally { $script:UpdatingWebView = $false }
+}
+
+function Set-PanelWebIntentFallback([bool] $enabled) {
+    if ($script:UpdatingWebView) { return }
+    try {
+        Set-WebIntentFallbackEnabled $enabled
+        $statusMessage.Text = Get-GesherText 'cp_web_intent_fallback_saved'
+    } catch {
+        Show-ModernMessageDialog -Title (Get-GesherText 'cp_title') -Message (Get-GesherText 'cp_web_intent_fallback_failed' @($_.Exception.Message)) -IsError $true
+        Update-WebView
+    }
+}
+
+$webIntentFallback.Add_Checked({ Set-PanelWebIntentFallback $true })
+$webIntentFallback.Add_Unchecked({ Set-PanelWebIntentFallback $false })
 $btnUpdateNotes.Add_Click({
     try {
         if ($script:UpdateState.Release) { Start-Process -FilePath $script:UpdateState.Release.Url }
@@ -1467,15 +2285,39 @@ $btnInstallApk.Add_Click({
 })
 
 # Drag & Drop Handler
+# גשר המיתרים: בזמן גרירה של קובץ מעל החלון הלוח של האפליקציות מקבל מסגרת מקווקוות.
+# זה רק משוב; מה שמותקן נקבע ב-Drop, כמו קודם.
+$dropOverlay = $window.FindName('DropOverlay')
+function Set-PanelDropHint([bool] $visible) {
+    if ($null -eq $dropOverlay) { return }
+    $dropOverlay.Visibility = if ($visible -and -not $script:IsBusy) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+}
+# The files of a drop that the panel installs: Android packages only.
+function Get-PanelDroppedPackages($data) {
+    if (-not $data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) { return @() }
+    $files = $data.GetData([System.Windows.DataFormats]::FileDrop)
+    return @($files | Where-Object { [IO.Path]::GetExtension($_).ToLowerInvariant() -in '.apk', '.apks', '.xapk', '.apkm', '.apk+' })
+}
+$window.Add_DragEnter({
+    param($sender, $e)
+    # ההבטחה "משחררים כאן כדי להתקין" רק כשיש בגרירה קובץ שאפשר להתקין
+    $hint = $false
+    try { $hint = (Get-PanelDroppedPackages $e.Data).Count -gt 0 } catch { }
+    Set-PanelDropHint $hint
+})
+$window.Add_DragLeave({
+    param($sender, $e)
+    # DragLeave מגיע גם במעבר בין רכיבים בתוך החלון; מסתירים רק כשהעכבר יצא מהחלון.
+    $point = $e.GetPosition($window)
+    if ($point.X -le 0 -or $point.Y -le 0 -or $point.X -ge $window.ActualWidth -or $point.Y -ge $window.ActualHeight) { Set-PanelDropHint $false }
+})
 $window.Add_Drop({
     param($sender, $e)
+    Set-PanelDropHint $false
     if ($script:IsBusy) { return }
-    if ($e.Data.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
-        $files = $e.Data.GetData([System.Windows.DataFormats]::FileDrop)
-        $packages = @($files | Where-Object { [IO.Path]::GetExtension($_).ToLowerInvariant() -in '.apk', '.apks', '.xapk', '.apkm', '.apk+' })
-        if ($packages.Count) {
-            [void](Start-PanelAction 'Install' @{ Files = $packages } (Get-GesherText 'cp_installing' @([IO.Path]::GetFileName($packages[0]))))
-        }
+    $packages = Get-PanelDroppedPackages $e.Data
+    if ($packages.Count) {
+        [void](Start-PanelAction 'Install' @{ Files = $packages } (Get-GesherText 'cp_installing' @([IO.Path]::GetFileName($packages[0]))))
     }
 })
 
@@ -1484,6 +2326,14 @@ $script:OnAppLaunch = {
     param($pkg)
     if ($script:IsBusy) { return }
     Start-Process -FilePath (Join-Path $here 'gesher-launch.exe') -ArgumentList 'launch', $pkg -WindowStyle Hidden
+}
+
+# The app's details (uninstall, special access), as an app's Settings screen opens them.
+$script:OnAppDetails = {
+    param($pkg)
+    if ($script:IsBusy -or $script:ShowingAppInfo) { return }
+    $script:ShowingAppInfo = $true
+    try { Show-AppInfoDialog $pkg -FromList } finally { $script:ShowingAppInfo = $false }
 }
 
 $script:OnAppUninstall = {
@@ -1502,61 +2352,172 @@ $script:OnAppUninstall = {
 
 # The proxy of every app ($pkg empty) or of one app (proxy.<package>, over every app's
 # setting); app processes started from now on use it. True when it was saved.
+# The device's answer (gesher-app accounts): "account<TAB>type<TAB>name<TAB>owner package" rows.
+# Null when the command failed; rows an old device cannot be asked for are no rows.
+function Read-PanelAccountRows($result) {
+    if ($result.ExitCode -ne 0) { return $null }
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($line in @($result.Lines)) {
+        if ($line -cmatch '^account\t([^\t]+)\t([^\t]+)\t([^\t]*)\s*$') {
+            $rows.Add([PSCustomObject]@{ Type = $Matches[1]; Name = $Matches[2]; Owner = $Matches[3] })
+        }
+    }
+    return ,$rows.ToArray()
+}
+
+# The arguments of gesher-app remove-account go on its command line without quoting: only an
+# account whose type and name hold no shell-special character can be removed from the dialog
+# (every other one is left to the command line, and the dialog says so).
+function Test-PanelAccountRemovable($row) {
+    return $row.Type -cmatch '^[A-Za-z0-9_.\-]{1,128}$' -and $row.Name -cmatch '^[A-Za-z0-9_.+@\-]{1,254}$'
+}
+
+# The accounts of the device, and removing one (the user's choice). Both run in background
+# runspaces, as App info's switches do; a timer of the dialog takes their answers.
+function Show-AccountsDialog {
+    $dialog = New-PanelView 'accounts' @{ PanelFlowDirection = [System.Windows.FlowDirection]$flowDirection }
+    $dialog.Title = Get-GesherText 'cp_accounts_title'
+    $dialog.FindName('DialogTitle').Text = Get-GesherText 'cp_accounts_title'
+    $dialog.FindName('DialogMessage').Text = Get-GesherText 'cp_accounts_intro'
+    $dialog.FindName('BtnClose').Content = Get-GesherText 'cp_accounts_close'
+    $statusText = $dialog.FindName('AccountStatus')
+    $listPanel = $dialog.FindName('AccountList')
+    $errorText = $dialog.FindName('AccountError')
+    $dialog.Owner = $window
+    if ($window.Icon) { $dialog.Icon = $window.Icon }
+    # Query: the running background command; Remove: the account it removes, or $null.
+    $state = @{ Query = $null; Remove = $null; Closed = $false }
+
+    $render = {
+        param($rows)
+        $listPanel.Children.Clear()
+        if ($null -eq $rows) {
+            $statusText.Text = Get-GesherText 'cp_accounts_unavailable'
+            $statusText.Visibility = 'Visible'
+            return
+        }
+        if (@($rows).Count -eq 0) {
+            $statusText.Text = Get-GesherText 'cp_accounts_empty'
+            $statusText.Visibility = 'Visible'
+            return
+        }
+        $statusText.Visibility = 'Collapsed'
+        foreach ($row in @($rows)) {
+            $grid = [System.Windows.Controls.Grid]::new()
+            $grid.Margin = [System.Windows.Thickness]::new(0, 0, 0, 12)
+            $grid.ColumnDefinitions.Add([System.Windows.Controls.ColumnDefinition]::new())
+            $grid.ColumnDefinitions[0].Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+            $grid.ColumnDefinitions.Add([System.Windows.Controls.ColumnDefinition]::new())
+            $grid.ColumnDefinitions[1].Width = [System.Windows.GridLength]::Auto
+            $texts = [System.Windows.Controls.StackPanel]::new()
+            $name = [System.Windows.Controls.TextBlock]::new()
+            $name.Style = $dialog.FindResource('TextBody')
+            $name.Text = $row.Name
+            $name.FontWeight = [System.Windows.FontWeights]::Medium
+            # An account's name and type are Latin identifiers: they keep their own direction.
+            $name.FlowDirection = [System.Windows.FlowDirection]::LeftToRight
+            $name.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+            $name.TextTrimming = [System.Windows.TextTrimming]::CharacterEllipsis
+            $name.ToolTip = $row.Name
+            $detail = [System.Windows.Controls.TextBlock]::new()
+            $detail.Style = $dialog.FindResource('TextCaption')
+            $detail.Text = if ($row.Owner) { "$($row.Type)`n" + (Get-GesherText 'cp_accounts_owner' @($row.Owner)) } else { $row.Type }
+            $detail.TextWrapping = [System.Windows.TextWrapping]::Wrap
+            [void]$texts.Children.Add($name)
+            [void]$texts.Children.Add($detail)
+            [System.Windows.Controls.Grid]::SetColumn($texts, 0)
+            [void]$grid.Children.Add($texts)
+            if (Test-PanelAccountRemovable $row) {
+                $button = [System.Windows.Controls.Button]::new()
+                $button.Content = Get-GesherText 'cp_accounts_remove'
+                $button.Tag = $row
+                $button.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+                $button.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+                $button.Add_Click({
+                    param($sender, $e)
+                    if ($state.Closed -or $state.Query) { return }
+                    $account = $sender.Tag
+                    $confirmed = Show-ModernConfirmDialog `
+                        -Title (Get-GesherText 'cp_accounts_remove_title') `
+                        -SubTitle $account.Type `
+                        -Message (Get-GesherText 'cp_accounts_remove_confirm' @($account.Name)) `
+                        -Detail (Get-GesherText 'cp_accounts_remove_detail') `
+                        -ConfirmText (Get-GesherText 'cp_accounts_remove') `
+                        -CancelText (Get-GesherText 'cp_update_cancel') `
+                        -IsDanger -CancelIsDefault
+                    if (-not $confirmed) { return }
+                    $errorText.Visibility = 'Collapsed'
+                    $state.Remove = $account
+                    try { $state.Query = Start-PanelSpecialAccess @($account.Type, $account.Name) 'remove-account' }
+                    catch {
+                        Write-PanelLog "accounts: $($_.Exception.Message)"
+                        $state.Remove = $null
+                        $errorText.Text = Get-GesherText 'cp_accounts_remove_failed'
+                        $errorText.Visibility = 'Visible'
+                    }
+                })
+                [System.Windows.Controls.Grid]::SetColumn($button, 1)
+                [void]$grid.Children.Add($button)
+            } else {
+                $detail.Text += "`n" + (Get-GesherText 'cp_accounts_cli_only')
+            }
+            [void]$listPanel.Children.Add($grid)
+        }
+    }
+
+    $timer = [System.Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $timer.Add_Tick({
+        if ($state.Closed -or -not $state.Query -or -not (Test-PanelSpecialAccessDone $state.Query)) { return }
+        try {
+            $result = Receive-PanelSpecialAccess $state.Query
+            $state.Query = $null
+            if ($state.Remove) {
+                $removed = $state.Remove
+                $state.Remove = $null
+                if ($result.ExitCode -eq 0) {
+                    $errorText.Visibility = 'Collapsed'
+                    Write-PanelLog "accounts: removed $($removed.Type)"
+                } else {
+                    $errorText.Text = Get-GesherText 'cp_accounts_remove_failed'
+                    $errorText.Visibility = 'Visible'
+                }
+                # The list as the device has it now, whatever the removal's answer was.
+                $state.Query = Start-PanelSpecialAccess @() 'accounts'
+            } else {
+                & $render (Read-PanelAccountRows $result)
+            }
+        } catch {
+            Write-PanelLog "accounts: $($_.Exception.Message)"
+            $state.Query = $null
+            $statusText.Text = Get-GesherText 'cp_accounts_unavailable'
+            $statusText.Visibility = 'Visible'
+        }
+    })
+    $dialog.Add_Loaded({
+        if ($state.Closed) { return }
+        $statusText.Text = Get-GesherText 'cp_accounts_loading'
+        try { $state.Query = Start-PanelSpecialAccess @() 'accounts' }
+        catch {
+            Write-PanelLog "accounts: $($_.Exception.Message)"
+            $statusText.Text = Get-GesherText 'cp_accounts_unavailable'
+            return
+        }
+        $timer.Start()
+    })
+    $dialog.Add_Closed({
+        $state.Closed = $true
+        $timer.Stop()
+        # A command still running is disposed once it has finished.
+        if ($state.Query) { [void]$script:OrphanSpecialAccessWorkers.Add($state.Query) }
+    })
+    $dialog.FindName('BtnClose').Add_Click({ $dialog.Close() })
+    [void]$dialog.ShowDialog()
+}
+
 function Show-ProxyDialog([string] $pkg = '', [string] $label = $pkg) {
-    [xml]$dialogXaml = @"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="460" SizeToContent="Height"
-        WindowStartupLocation="CenterOwner"
-        ResizeMode="NoResize"
-        ShowInTaskbar="False"
-        FlowDirection="$flowDirection"
-        FontFamily="Segoe UI, Tahoma, Arial"
-        Background="#FFFFFF">
-    <Window.Resources>
-        <Style TargetType="Button">
-            <Setter Property="Padding" Value="16,8"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="BorderBrush" Value="#D0D5DD"/>
-            <Setter Property="Background" Value="#FFFFFF"/>
-            <Setter Property="Foreground" Value="#344054"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="6"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </Window.Resources>
-    <Border Padding="22">
-        <StackPanel>
-            <TextBlock Name="DialogHeading" FontSize="15" FontWeight="Bold" Foreground="#101828" TextWrapping="Wrap"/>
-            <TextBlock Name="DialogPackage" FontSize="12" Foreground="#667085" Margin="0,2,0,0"/>
-            <TextBlock Name="DialogDetail" FontSize="12" Foreground="#475467" TextWrapping="Wrap" Margin="0,10,0,14"/>
-            <StackPanel Orientation="Horizontal">
-                <ComboBox Name="DialogProxyMode" Width="190" Padding="8,7" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
-                <TextBox Name="DialogProxyAddress" Width="170" Padding="6,7" VerticalContentAlignment="Center" FlowDirection="LeftToRight"/>
-            </StackPanel>
-            <TextBlock Name="DialogError" FontSize="12" Foreground="#B42318" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
-                <Button Name="BtnCancel" IsCancel="True" MinWidth="85" Margin="0,0,8,0"/>
-                <Button Name="BtnSave" IsDefault="True" MinWidth="85" Background="#1570EF" BorderBrush="#1570EF" Foreground="#FFFFFF"/>
-            </StackPanel>
-        </StackPanel>
-    </Border>
-</Window>
-"@
-    $dialog = [System.Windows.Markup.XamlReader]::Load([System.Xml.XmlNodeReader]::new($dialogXaml))
+    # גשר המיתרים: הדיאלוג ב-gesher-panel-proxy.xaml, עם הצבעים והסגנונות של שאר מרכז הבקרה
+    $dialog = New-PanelView 'proxy' @{ PanelFlowDirection = [System.Windows.FlowDirection]$flowDirection }
     $heading = if ($pkg) { Get-GesherText 'cp_proxy_app_title' @($label) } else { Get-GesherText 'cp_btn_proxy_all' }
     $dialog.Title = $heading
     $dialog.FindName('DialogHeading').Text = $heading
@@ -1607,6 +2568,11 @@ $script:OnAppProxy = {
     }
 }
 
+$btnAccounts.Add_Click({
+    if ($script:IsBusy) { return }
+    Show-AccountsDialog
+})
+
 $btnProxyAll.Add_Click({
     if ($script:IsBusy) { return }
     if (Show-ProxyDialog) { $statusMessage.Text = Get-GesherText 'cp_proxy_saved' }
@@ -1628,6 +2594,14 @@ $btnOpenLogs.Add_Click({
     }
 })
 
+# מיתר: "אודות", עם השורה "מבוסס על Gesher" והקרדיט ליוצר של Gesher. דיאלוג הודעה רגיל, כמו שאר הדיאלוגים.
+$btnAbout = $window.FindName('BtnAbout')
+$btnAbout.Add_Click({
+    $aboutVersion = Get-GesherInstalledVersion -InstallDirectory $here
+    if (-not $aboutVersion) { $aboutVersion = Get-GesherText 'cp_update_unknown' }
+    Show-ModernMessageDialog -Title (Get-GesherText 'cp_about_title') -Message (Get-GesherText 'cp_about_body' @($aboutVersion)) -About
+})
+
 # Attach click events through visual tree dispatcher
 $appsList.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windows.RoutedEventHandler]{
     param($sender, $e)
@@ -1641,6 +2615,8 @@ $appsList.AddHandler([System.Windows.Controls.Button]::ClickEvent, [System.Windo
         $pkg = [string]$btn.Tag
         if ($btn.Content -eq (Get-GesherText 'cp_btn_launch')) {
             & $script:OnAppLaunch $pkg
+        } elseif ($btn.Content -eq (Get-GesherText 'cp_btn_app_info')) {
+            & $script:OnAppDetails $pkg
         } elseif ($btn.Content -eq (Get-GesherText 'cp_btn_uninstall')) {
             & $script:OnAppUninstall $pkg
         } elseif ($btn.Content -eq (Get-GesherText 'cp_btn_proxy')) {
@@ -1684,6 +2660,7 @@ $script:LiveTimer.Start()
 try { $window.ShowDialog() | Out-Null }
 finally {
     $script:LiveTimer.Stop()
+    Complete-PanelVisitReportsOnExit
     Close-PanelMetadata
     Close-PanelUpdates
     # The window is already closed. Drain the cooperatively cancelled, bounded

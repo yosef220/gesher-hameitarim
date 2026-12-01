@@ -60,7 +60,8 @@ import java.util.Map;
  * ({@link WindowsCamera.Device#autofocus}) the AF modes {@link CameraAutoFocus} runs; auto
  * exposure and white balance only, outputs YUV_420_888, JPEG and PRIVATE at the
  * device's sizes (frames are scaled for other sizes). Opening needs a current CAMERA grant
- * for the actual application UID. No torch, no reprocessing, no offline sessions, no extensions.
+ * for the actual application UID. The protected Windows broker also checks AppOps.
+ * No torch, no reprocessing, no offline sessions, no extensions.
  */
 public final class CameraService extends ICameraService.Default {
     static final String TAG = "camera";
@@ -80,7 +81,11 @@ public final class CameraService extends ICameraService.Default {
     private CameraService() {
     }
 
-    /** The devices, found on first use (not when the process starts). */
+    /**
+     * The devices, found on first use (not when the process starts), and last the selected-
+     * image camera while the Control Center's image-picker setting is on
+     * ({@link CameraImageSource}; the setting is followed as it changes).
+     */
     List<WindowsCamera.Device> devices() {
         List<WindowsCamera.Device> devices = mDevices;
         if (devices == null) {
@@ -92,7 +97,7 @@ public final class CameraService extends ICameraService.Default {
                 devices = mDevices;
             }
         }
-        return devices;
+        return CameraImageSource.withPicker(devices, CameraImageSource.enabled());
     }
 
     static void log(String message) {
@@ -531,7 +536,8 @@ public final class CameraService extends ICameraService.Default {
                     + " does not have " + Manifest.permission.CAMERA);
         }
         CameraDeviceUser previous;
-        CameraDeviceUser user = new CameraDeviceUser(this, cameraId, d, callbacks);
+        CameraDeviceUser user = new CameraDeviceUser(this, cameraId, d, callbacks,
+                clientAttribution.attributionTag);
         synchronized (mOpen) {
             previous = mOpen.put(cameraId, user);
         }

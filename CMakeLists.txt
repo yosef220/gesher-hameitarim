@@ -41,6 +41,11 @@ endif()
 # gesher-base: POSIX/Linux interfaces implemented on Win32.
 include(compat/posix/posix.cmake)
 
+add_executable(rooted_storage_probe tests/sandbox/rooted-storage-probe.cc)
+target_compile_options(rooted_storage_probe PRIVATE -Wall -Wextra -Werror)
+target_link_options(rooted_storage_probe PRIVATE -municode)
+target_link_libraries(rooted_storage_probe PRIVATE gesher_posix)
+
 # gesher: the ELF loader for x86-64 Android .so files (Phase 6).
 include(compat/elf/elf.cmake)
 # gesher: the bionic shim the loaded .so files link against (Phase 6).
@@ -58,6 +63,7 @@ include(cmake/aosp/boringssl.cmake)
 include(cmake/aosp/libcore_native.cmake)
 # Conscrypt's libjavacrypto and compat/net: TLS, Windows' trusted roots (docs/network.md).
 include(cmake/aosp/conscrypt.cmake)
+include(cmake/aosp/brotli.cmake)
 include(cmake/aosp/binder.cmake)
 include(cmake/aosp/servicemanager.cmake)
 include(cmake/aosp/framework.cmake)
@@ -88,6 +94,8 @@ include(cmake/aosp/media.cmake)
 target_link_libraries(dalvikvm PRIVATE ole32 mmdevapi)
 # Devices (docs/devices.md): location, sensors and cameras over Windows' APIs.
 include(compat/devices/devices.cmake)
+# Printing (docs/print.md): Windows printers for android.print; uses devices' winrt.cc.
+include(compat/print/print.cmake)
 # Camera (compat/camera): Media Foundation webcam capture and Camera2 delivery
 include(compat/camera/camera.cmake)
 target_link_libraries(framework_runtime PUBLIC mfplat mfreadwrite mfuuid)
@@ -190,9 +198,17 @@ add_executable(stdio_ofd_test tests/native/stdio_ofd_test.cc)
 target_compile_options(stdio_ofd_test PRIVATE -Wall -Wextra -Werror -fno-builtin)
 target_link_libraries(stdio_ofd_test PRIVATE gesher_posix)
 
+add_executable(udp_pktinfo_test tests/native/udp_pktinfo_test.cc)
+target_compile_options(udp_pktinfo_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(udp_pktinfo_test PRIVATE gesher_posix)
+
 add_executable(pipe_kernel_test tests/native/pipe_kernel_test.cc)
 target_compile_options(pipe_kernel_test PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(pipe_kernel_test PRIVATE gesher_posix)
+
+add_executable(netlink_route_test tests/native/netlink_route_test.cc)
+target_compile_options(netlink_route_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(netlink_route_test PRIVATE gesher_posix)
 
 add_executable(revocable_file_test tests/native/revocable_file_test.cc)
 target_compile_options(revocable_file_test PRIVATE -Wall -Wextra -Werror)
@@ -263,6 +279,11 @@ target_link_libraries(pthread_attributes_target_test PRIVATE gesher_bionic geshe
 add_executable(art_shim_test tests/native/art_shim_test.cc)
 target_compile_options(art_shim_test PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(art_shim_test PRIVATE gesher_bionic gesher_elf)
+# ADR 0086: the arm64 stand-ins loaded by LoadArtShimArm64 and run by the arm64
+# translator (gesher_arm64.dll), their imports bound to recording host fakes.
+add_executable(art_shim_arm64_test tests/native/art_shim_arm64_test.cc)
+target_compile_options(art_shim_arm64_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(art_shim_arm64_test PRIVATE gesher_bionic gesher_elf)
 
 # Actual Bionic truncate exports, access rights and shared cursor contracts.
 add_executable(bionic_ftruncate_test tests/native/bionic_ftruncate_test.cc)
@@ -285,6 +306,13 @@ add_executable(elf_deferred_code_test tests/native/elf_deferred_code_test.cc)
 target_include_directories(elf_deferred_code_test PRIVATE compat/elf)
 target_compile_options(elf_deferred_code_test PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(elf_deferred_code_test PRIVATE gesher_elf)
+
+# Gesher's ELF loader as /system/bin/linker64 (ADR 0096): the file, its
+# /proc/self/maps line and exec of linker64, through gesher-base and exec_spawn.
+add_executable(system_linker_test tests/native/system_linker_test.cc)
+target_compile_options(system_linker_test PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(system_linker_test PRIVATE gesher_exec_spawn gesher_elf)
+add_dependencies(system_linker_test gesher-exec)
 
 # Live CRT environment storage after host and guest mutations (exec4).
 add_executable(exec4_environment_test tests/exec/environment-host-test.cc)
