@@ -61,6 +61,10 @@
 
 #include "binder_internal.h"
 #include "internal.h"
+// The fork set (gesher/fork.h); absent where a host test compiles this file alone.
+#if __has_include(<gesher/fork.h>)
+#include <gesher/fork.h>
+#endif
 #include "revocable_internal.h"
 
 // Dedicated failure object only; normal production route is fixed Win32.
@@ -1530,6 +1534,32 @@ int gesher_mmap_placeholders(void) { return Placeholders().available() ? 1 : 0; 
 // Internal outcome of the most recent mmap, not a guest libc interface.
 int gesher_mmap_replaced_private_pages(void) { return g_mmap_replaced_private_pages ? 1 : 0; }
 
+// Internal, for the ELF loader (android_dlopen_ext's reserved address space):
+// whether mmap(addr, length, ..., MAP_PRIVATE | MAP_FIXED, ...) - anonymous,
+// or a file at a page-aligned offset - replaces only mappings of this layer,
+// exactly as mmap decides it: with placeholders, regions of one placeholder
+// group cover the whole range (GroupAnonymous/GroupFile punch them); in a
+// plain region (no placeholders, or one made without them), one anonymous
+// region contains it (MapAnonymous/CopyFileInto). Anything else - free or
+// foreign address space, two groups, a plain view - would map somewhere new
+// or fail, so the loader refuses the span before mapping any of it.
+int gesher_mmap_fixed_replaces(const void* addr, size_t length) {
+  State& s = state();
+  const uintptr_t begin = reinterpret_cast<uintptr_t>(addr);
+  if (length == 0 || begin % s.page_size != 0 || length % s.page_size != 0 ||
+      length > UINTPTR_MAX - begin) {
+    return 0;
+  }
+  const uintptr_t end = begin + length;
+  std::lock_guard<std::mutex> guard(s.lock);
+  auto it = FindRegion(s, begin);
+  if (it == s.regions.end()) return 0;
+  if (it->second.group == 0) {
+    return it->second.kind == Kind::kAnon && end <= it->first + it->second.size ? 1 : 0;
+  }
+  return Placeholders().available() && CoveringGroup(s, begin, end) != 0 ? 1 : 0;
+}
+
 void* mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset) {
   g_mmap_replaced_private_pages = false;
   State& s = state();
@@ -1555,6 +1585,12 @@ void* mmap(void* addr, size_t length, int prot, int flags, int fd, off_t offset)
   // likewise cannot alter the session or a committed snapshot.
   gesher::DescriptorSnapshotPtr snapshot;
   const bool binder_mapping = (flags & MAP_ANONYMOUS) == 0 && gesher::IsBinderFd(fd);
+  // A binder fd a forked child inherited maps nothing there (Linux's binder
+  // refuses an mmap from a process other than the one that opened it).
+  if (binder_mapping && !gesher::BinderFdOwnedHere(fd)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
   if ((flags & MAP_ANONYMOUS) == 0 && !binder_mapping) {
     snapshot = gesher::CaptureDescriptor(fd);
     if (!snapshot) return MAP_FAILED;
@@ -2169,3 +2205,36 @@ void* mremap(void* old_address, size_t old_size, size_t new_size, int flags, ...
 }
 
 }  // extern "C"
+
+#ifdef GESHER_FORK_LOCK
+// fork (gesher/fork.h): mmap/munmap/mprotect in a forked child.
+GESHER_FORK_LOCK(gesher::kForkOrderSubsystem, std::mutex, state().lock);
+// The child inherited every writable memfd mapping: each lease (once per
+// mapping, shared by its views) is taken again by the child, so F_SEAL_WRITE
+// stays EBUSY while the child maps the file, as on Linux.
+namespace {
+bool LeasesTry(void*) { return true; }
+void LeasesUnlock(void*) {}
+void LeasesChild(void*) {
+  std::set<void*> renewed;
+  for (auto& entry : state().regions) {
+    void* lease = entry.second.write_lease.get();
+    if (lease != nullptr && renewed.insert(lease).second) gesher::RenewMemfdWriteLeaseInChild(lease);
+  }
+}
+const gesher::ForkLockOps kLeaseForkOps = {&LeasesTry, &LeasesUnlock, &LeasesChild};
+int g_lease_fork_anchor = 0;
+const gesher::ForkLockRegistration g_fork_memfd_leases(gesher::kForkOrderLeaf, "memfd write leases",
+                                                       []() -> void* { return &g_lease_fork_anchor; },
+                                                       &kLeaseForkOps);
+}  // namespace
+
+namespace gesher {
+bool ForkHasMemfdWriteLeases() {
+  for (auto& entry : state().regions) {
+    if (entry.second.write_lease) return true;
+  }
+  return false;
+}
+}  // namespace gesher
+#endif

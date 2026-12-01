@@ -75,7 +75,8 @@ def main():
     parser.add_argument("--source-ref", help="Run an old source revision as a negative control")
     args = parser.parse_args()
     if not args.source_ref:
-        subprocess.run([sys.executable, str(ROOT / "tools/test_service_worker_contracts.py"),
+        # The usage/quota query (WebStorageQueries) runs from this existing CI entry point.
+        subprocess.run([sys.executable, str(ROOT / "tools/test_webstorage_query_contracts.py"),
                         "--java-home", str(args.java_home)], check=True, timeout=90)
     relative = "app/java/com/gesher/app/webview/GesherWebStorage.java"
     source = (ROOT / relative).read_text()

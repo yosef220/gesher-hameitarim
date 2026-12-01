@@ -19,7 +19,6 @@ import subprocess
 import tempfile
 
 from test_install_metadata_comparison import method
-from test_recorder_camera_readiness import run as run_recorder_readiness
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,6 +48,7 @@ def main() -> None:
     fixture = (ROOT / 'tests/java-performance/Camera2CaptureDispatchHost.java.in').read_text(encoding='utf-8')
     fixture = fixture.replace('@PRODUCTION@', exact).replace('@SCAN_GATE@', str(not args.measure).lower())
     fixture = fixture.replace('@POST_CAPTURE_ERROR@', '4' if has_capture_failure else '3')
+    fixture = fixture.replace('@REQUIRE_ATTRIBUTION@', str(not args.source_ref).lower())
     with tempfile.TemporaryDirectory(prefix='gesher-camera2-dispatch-') as temporary:
         work = Path(temporary)
         target = work / 'Camera2CaptureDispatchHost.java'
@@ -58,8 +58,6 @@ def main() -> None:
         subprocess.run([str(args.java_home / 'bin/java'), '-XX:-UsePerfData', '-Xmx128m',
                         '-cp', str(work), 'com.gesher.server.Camera2CaptureDispatchHost'],
                        check=True, timeout=60)
-    if not args.source_ref and not args.measure:
-        run_recorder_readiness(args.java_home)
 
 
 if __name__ == '__main__':
