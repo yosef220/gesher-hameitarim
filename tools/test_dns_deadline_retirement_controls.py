@@ -37,8 +37,9 @@ def replace_once(source, before, after):
 
 
 def run(work, java_home):
-    original = {p.name: p.read_text() for p in (ROOT / 'tests/dns-resolver').glob('*.java')}
-    original['DnsResolver.java'] = (ROOT / 'app/java/android/net/DnsResolver.java').read_text()
+    # הקבצים הם UTF-8 (javac מקבל -encoding UTF-8); בלי קידוד מפורש Windows קורא אותם כ-cp1252.
+    original = {p.name: p.read_text(encoding='utf-8') for p in (ROOT / 'tests/dns-resolver').glob('*.java')}
+    original['DnsResolver.java'] = (ROOT / 'app/java/android/net/DnsResolver.java').read_text(encoding='utf-8')
     for path, content in shared.STUBS.items():
         assert Path(path).name not in original
         original[Path(path).name] = content
@@ -59,24 +60,24 @@ def run(work, java_home):
         if path:
             sources[path] = replace_once(sources[path], before, after)
         for name, content in sources.items():
-            (directory / name).write_text(content)
+            (directory / name).write_text(content, encoding='utf-8')
         command = [str(java_home / 'bin/javac'), '-J-XX:-UsePerfData', '-encoding', 'UTF-8',
                    '-d', str(directory), *map(str, sorted(directory.glob('*.java')))]
-        build = subprocess.run(command, text=True, capture_output=True, timeout=60)
-        (directory / 'compile.log').write_text(build.stdout + build.stderr)
+        build = subprocess.run(command, text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=60)
+        (directory / 'compile.log').write_text(build.stdout + build.stderr, encoding='utf-8')
         if build.returncode:
             raise AssertionError(label + ' compile failed: ' + build.stderr)
         invocation = [str(java_home / 'bin/java'), '-XX:-UsePerfData', '-Xmx256m',
                       '-cp', str(directory), 'android.net.DnsResolverHost', 'deadline-retirement']
-        result = subprocess.run(invocation, text=True, capture_output=True, timeout=75)
-        (directory / 'run.log').write_text(result.stdout + result.stderr)
+        result = subprocess.run(invocation, text=True, encoding='utf-8', errors='replace', capture_output=True, timeout=75)
+        (directory / 'run.log').write_text(result.stdout + result.stderr, encoding='utf-8')
         receipt = {'label': label, 'compile': command, 'invocation': invocation,
                    'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr,
                    'required_assertion': assertion,
                    'source_sha256': {name: hashlib.sha256(content.encode()).hexdigest()
                                      for name, content in sources.items()}}
         receipts.append(receipt)
-        (work / 'receipts.json').write_text(json.dumps(receipts, indent=2) + '\n')
+        (work / 'receipts.json').write_text(json.dumps(receipts, indent=2) + '\n', encoding='utf-8')
         if assertion:
             assert result.returncode == 1 and 'java.lang.AssertionError: ' + assertion in result.stderr, receipt
             if label == 'original_immediate_observation':

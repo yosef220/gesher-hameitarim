@@ -1,0 +1,13 @@
+{
+  "native_runtime_approval": false,
+  "patch_sha256": "e9b1ed5852d155d453e2e7cdea98d7aaca4c7587cb5d139096b7c0e69fa64d85",
+  "paths": [
+    "compat/bionic/posix_bionic.cc"
+  ],
+  "previous_sha256": {
+    "compat/bionic/posix_bionic.cc": "a4eeaf5fe69e6b6cf2f7734868eca8814771c9516a247ccf9a636a92b627e77f"
+  },
+  "source_sha256": {
+    "compat/bionic/posix_bionic.cc": "e1062019509b1576ecab94b954db0059a8170385ea4f1726f5b97b80c8222541"
+  }
+}
