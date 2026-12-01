@@ -10,14 +10,21 @@ event queues even when the shared Windows sensor hub exposed a real device to
 `SystemSensorManager`. Native applications could therefore neither discover nor
 read that sensor. `sensors_ndk.cc` now exposes the same process-lived inventory
 and samples through the existing `compat/devices/sensors.cc` backend. Ordinary
-use never enables a synthetic source. The pre-existing `GESHER_SENSOR_TEST`
-switch is used explicitly by the Windows regression fixture only.
+use never enables a synthetic source of its own: the bridge lists exactly what
+the shared hub lists, the same inventory `SensorManager` sees. The pre-existing
+`GESHER_SENSOR_TEST` switch is used explicitly by the Windows regression fixture
+only. The one entry that is not Windows hardware is the hub's decided desktop
+default (CONTRIBUTING.md, docs/devices.md): on a PC where Windows reports no
+accelerometer, gyrometer or orientation sensor, the list holds "Gesher Stationary
+Accelerometer" (vendor Gesher, gravity only). A real motion sensor replaces it, it
+declares no `android.hardware.sensor.*` feature, and `GESHER_SENSOR_FALLBACK=0`
+removes it.
 
 ## Observable contracts
 
 | Area | Implemented behavior |
 | --- | --- |
-| Inventory | Stable sensor/list pointers, real hub names, vendor, type, resolution and reporting mode; absent default sensors return null. A sensorless machine remains sensorless. |
+| Inventory | Stable sensor/list pointers, real hub names, vendor, type, resolution and reporting mode; absent default sensors return null. The bridge adds no sensor to the hub's list: with `GESHER_SENSOR_FALLBACK=0`, a machine without Windows sensors lists none. |
 | Event ABI | The 104-byte LP64 `ASensorEvent` layout used by x86_64 and arm64, boot-time nanosecond timestamps from the hub, zero reserved fields, byte-sized vector accuracy, and intact rotation-vector quaternion W. |
 | Registration | A 200 ms default; explicit periods and maximum batching latency validation; physical minimum periods; registration maximum-period clamp; errors from the actual hub propagated. Setting a rate never enables a disabled sensor. |
 | Queue | A bounded 256-event stream, oldest samples dropped when full, negative error on empty read, level-triggered eventfd readiness retained through partial drains, and a retained Looper until destruction. |
