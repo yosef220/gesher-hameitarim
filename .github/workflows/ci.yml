@@ -996,10 +996,12 @@ jobs:
           python3 tools/test_arm64_tls_lifecycle.py --compile-only \
             --cxx "$GESHER_BUILD_LLVM/bin/x86_64-w64-mingw32-clang++" \
             --output out/arm64_tls_lifecycle_test.exe
-          # Same fixture and actual Windows VM API, immutable pre-change owner.
-          git fetch --no-tags --depth=1 https://github.com/gesher-runtime/gesher.git d38b5549dc3963f8d491e9205f9b2743bb6d3745
+          # אותו מתקן ואותו API של זיכרון וירטואלי ב-Windows, מול הבעלים שלפני השינוי.
+          # 303bb835d הוא הקומיט האחרון של upstream לפני הקיפאון: הוא כולל את ה-fork של #478
+          # (המתקן תלוי בו) ובלי קיצוץ ה-TLS. הוא נמשך מהריפו הזה, כי upstream כבר לא ציבורי.
+          git fetch --no-tags --depth=1 origin 303bb835d46ed4837a8a6f55c045bc8f47aa6149
           python3 tools/test_arm64_tls_lifecycle.py --compile-only \
-            --source-ref d38b5549dc3963f8d491e9205f9b2743bb6d3745 \
+            --source-ref 303bb835d46ed4837a8a6f55c045bc8f47aa6149 \
             --cxx "$GESHER_BUILD_LLVM/bin/x86_64-w64-mingw32-clang++" \
             --output out/arm64_tls_lifecycle_baseline.exe
 
