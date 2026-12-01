@@ -465,7 +465,8 @@ public final class BluetoothRequestFixture {
     private static void dialRoutingAsSystem() throws Exception {
         Harness h = new Harness();
         var registered = new java.util.concurrent.atomic.AtomicBoolean(true);
-        set(h.pm, "mUriHandlers", new WindowsUriHandlers(scheme -> registered.get() && "tel".equals(scheme)));
+        set(h.pm, "mUriHandlers", new WindowsUriHandlers(scheme -> registered.get()
+                && ("tel".equals(scheme) || "geo".equals(scheme))));
         Object atm = construct(ActivityTaskManagerService.class, new Class<?>[]{PackageManagerService.class}, h.pm);
         Class<?> backend = type("DialRequests$Backend");
         int[] confirms = {0}, opens = {0};
@@ -514,10 +515,27 @@ public final class BluetoothRequestFixture {
         Object saved = opener.get(null); int[] views = {0};
         try {
             opener.set(null, (java.util.function.Predicate<String>) uri -> { views[0]++; return true; });
+            // ACTION_VIEW of tel: is reviewed like ACTION_DIAL: a Windows handler may call at once,
+            // and Android's dialer waits for Call after either action.
+            consent[0] = true;
             check(Integer.valueOf(ActivityManager.START_SUCCESS).equals(start.invoke(atm, null,
                     new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+15551234")), null, "android", null, null, -1, null)),
-                    "tel VIEW no longer delegates directly");
-            check(views[0] == 1 && h.queue.work.isEmpty() && confirms[0] == 2, "VIEW unexpectedly entered DIAL confirmation");
+                    "actual tel VIEW route rejected");
+            check(views[0] == 0 && confirms[0] == 2 && opens[0] == 1 && h.queue.work.size() == 1,
+                    "tel VIEW reached Windows before its review ran");
+            h.queue.next();
+            check(views[0] == 0 && confirms[0] == 3 && opens[0] == 2,
+                    "approved tel VIEW did not go through the review and one open");
+            consent[0] = false;
+            start.invoke(atm, null, new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+15551234")),
+                    null, "android", null, null, -1, null);
+            h.queue.next();
+            check(views[0] == 0 && confirms[0] == 4 && opens[0] == 2, "canceled tel VIEW reached Windows");
+            // The other Windows handler schemes keep their direct delegation, without a review.
+            check(Integer.valueOf(ActivityManager.START_SUCCESS).equals(start.invoke(atm, null,
+                    new Intent(Intent.ACTION_VIEW, Uri.parse("geo:32.08,34.78")), null, "android", null, null, -1, null)),
+                    "geo VIEW no longer delegates directly");
+            check(views[0] == 1 && h.queue.work.isEmpty() && confirms[0] == 4, "geo VIEW unexpectedly entered the dial review");
         } finally { opener.set(null, saved); }
     }
     /** Restore constructor defaults used by the real foreground-observation hooks. */

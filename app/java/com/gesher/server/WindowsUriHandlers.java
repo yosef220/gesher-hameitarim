@@ -34,8 +34,9 @@ import java.util.function.Predicate;
  * DIAL of tel), a mail composer (VIEW and SENDTO of mailto) and a maps viewer (VIEW of geo).
  * Nothing of an app runs in this package: ActivityTaskManagerService hands
  * {@link #windowsUri(Intent)} to Windows' handler (WindowsHost.openUrl, ShellExecuteExW).
- * ACTION_DIAL first shows Gesher's cancellable number confirmation; Windows' handler
- * may place the call as soon as it receives tel:, so its own confirmation is not assumed.
+ * ACTION_DIAL and ACTION_VIEW of tel: first show Gesher's cancellable number confirmation;
+ * Windows' handler may place the call as soon as it receives tel:, so its own confirmation
+ * is not assumed.
  *
  * <p>Not handled: ACTION_CALL (it places a call without the user's confirmation, which a
  * Windows handler does not promise), ACTION_DIAL without a number, mms/mmsto, and

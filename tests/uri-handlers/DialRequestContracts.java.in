@@ -154,25 +154,35 @@ public final class DialRequestContracts {
         check(f.results.equals(List.of(false)) && f.windows.events.isEmpty(), "preparation failure cancels without UI");
     }
 
-    private static void onlyDialUsesConfirmation() {
-        check(!DialRequests.handles(new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+1555"))), "ACTION_VIEW keeps direct delegation");
+    private static void onlyDialAndViewOfTelUseConfirmation() {
+        check(DialRequests.handles(new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+1555"))), "ACTION_VIEW of tel: is reviewed like ACTION_DIAL");
+        check(!DialRequests.handles(new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))), "a web VIEW is not dialed");
+        check(!DialRequests.handles(new Intent(Intent.ACTION_VIEW, Uri.parse("sms:+1555"))), "other protocols keep direct delegation");
+        check(!DialRequests.handles(new Intent(Intent.ACTION_VIEW, Uri.parse("tel:"))), "VIEW of an empty number has no confirmation");
+        check(!DialRequests.handles(new Intent(Intent.ACTION_SENDTO, Uri.parse("tel:+1555"))), "SENDTO is not dialed");
         check(!DialRequests.handles(new Intent(Intent.ACTION_CALL, Uri.parse("tel:+1555"))), "ACTION_CALL is not granted dialing permission");
         check(!DialRequests.handles(dial("")), "empty number has no confirmation");
         check(!DialRequests.handles(new Intent(Intent.ACTION_DIAL, Uri.parse("mailto:x@example.com"))), "other protocol is not dialed");
         Fixture f = new Fixture();
         try {
-            f.request(new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+1555")), "caller");
+            f.request(new Intent(Intent.ACTION_CALL, Uri.parse("tel:+1555")), "caller");
             throw new AssertionError("non-DIAL request admitted");
         } catch (IllegalArgumentException expected) {
             check(f.queue.tasks.isEmpty() && f.windows.events.isEmpty(), "invalid action queues nothing");
         }
+        // ACTION_VIEW of tel: is admitted and reviewed exactly like ACTION_DIAL.
+        f = new Fixture();
+        f.request(new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+1555")), "caller");
+        check(f.windows.events.isEmpty() && f.queue.tasks.size() == 1, "VIEW review is queued, not run, before returning");
+        f.queue.run();
+        check(f.windows.events.contains("confirm") && f.windows.events.contains("open"), "approved VIEW is reviewed, then opened");
     }
 
     public static void main(String[] args) {
         confirmationIsAsynchronousAndExact();
         cancellationAndRevocation();
         boundedAdmissionAndCleanup();
-        onlyDialUsesConfirmation();
+        onlyDialAndViewOfTelUseConfirmation();
         System.out.println("Dial requests: " + checks + " checks passed");
     }
 }

@@ -123,7 +123,10 @@ if available, a "Call" or "Text us" link (for example a store, bank or delivery 
 1. Tap the e-mail action. Expected: the Windows mail app opens a new message with the
    app's address, subject and body. The system log (`%LOCALAPPDATA%\Gesher\logs`) has
    `startActivity: Windows external URL opened (mailto)`.
-2. Tap a phone link. Expected: as in A2 for `tel:` when registered; when Windows has no
+2. Tap a phone link (an app that starts `ACTION_DIAL` or `ACTION_VIEW` of `tel:`).
+   Expected when Windows has a `tel:` handler: **Gesher - Confirm dialing** appears first,
+   with the complete number and the requesting app, and Cancel selected. Cancel opens
+   nothing; OK hands the number to the Windows handler as in A2. When Windows has no
    `tel:` handler, the app shows its own "no app" message (it received
    `ActivityNotFoundException`) and nothing opens.
 3. Temporarily remove the default for `mailto` is not possible in Windows 11 settings;

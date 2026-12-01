@@ -15,7 +15,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** ACTION_DIAL keeps its review step even when Windows' tel handler calls immediately. */
+/**
+ * ACTION_DIAL and ACTION_VIEW of a tel: number keep their review step even when Windows' tel
+ * handler calls immediately. Android's dialer handles both by showing the number and waiting
+ * for the user to press Call; a Windows handler promises neither, so a VIEW that skipped the
+ * review would place the call that ACTION_CALL is refused for.
+ */
 final class DialRequests {
     private static final int MAX_PENDING = 16;
 
@@ -47,7 +52,8 @@ final class DialRequests {
     }
 
     static boolean handles(Intent intent) {
-        return intent != null && Intent.ACTION_DIAL.equals(intent.getAction())
+        return intent != null && (Intent.ACTION_DIAL.equals(intent.getAction())
+                    || Intent.ACTION_VIEW.equals(intent.getAction()))
                 && "tel".equals(intent.getScheme()) && WindowsUriHandlers.windowsUri(intent) != null;
     }
 
@@ -68,7 +74,7 @@ final class DialRequests {
 
     void request(Intent intent, String packageName, int ownerPid, BooleanSupplier lifetime,
             BooleanSupplier handlerAvailable, Runnable beforeWork, Consumer<Boolean> completion) {
-        if (!handles(intent)) throw new IllegalArgumentException("A numbered ACTION_DIAL is required");
+        if (!handles(intent)) throw new IllegalArgumentException("A numbered ACTION_DIAL or ACTION_VIEW of tel: is required");
         // Capture before returning to the caller; the confirmed address is exactly what opens.
         final String uri = WindowsUriHandlers.windowsUri(intent);
         // ShellExecute consumes a NUL-terminated string. Reject a literal NUL instead
