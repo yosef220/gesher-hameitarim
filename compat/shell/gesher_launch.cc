@@ -518,7 +518,7 @@ bool ConfirmPackageInstall(const std::wstring& here) {
   return GesherHostPrompt(GesherUiText(language, "brand"), text.c_str(),
                           GesherUiText(language, "launch_install_yes"),
                           GesherUiText(language, "launch_install_no"),
-                          GesherUiRtl(language), nullptr) != FALSE;
+                          GesherUiRtl(language), nullptr, MB_ICONQUESTION) != FALSE;
 }
 
 // shell32's SHGetPropertyStoreForWindow, looked up when first used.
