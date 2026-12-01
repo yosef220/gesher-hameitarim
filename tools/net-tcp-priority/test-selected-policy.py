@@ -564,6 +564,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'snprintf-bounds':'11e5279bd16215f09da52fe05224435e65699bce1a6fbd0794342dee4b3b6c9c',
  'stdio-scan':'674e24d5f73d8b485e20157a9fb309d7688b60797d918d73e7cd3ade95a7dbe7',
  'stdio-line':'166869e5c2ed20f435dc08fbebbed504de3fa209be1f1d2d6d1cfbdf276652f1',
 }
@@ -628,8 +629,16 @@ def stacked_layer_controls(stack,controls):
  return count
 # שכבות ה-stdio, מהחדשה (שמתהפכת ראשונה) לישנה. הן מחזירות את קבצי stdio לבייטים שהשכבה של PR73 (shared-stdio)
 # ושל קבלת ה-OFD מצפות להם, ולכן הן נכנסות לפני שני אלה.
-STDIO_STACK=('stdio-scan','stdio-line')
+STDIO_STACK=('snprintf-bounds','stdio-scan','stdio-line')
 STDIO_STACK_CONTROLS={
+ 'snprintf-bounds':[
+  ('compat/bionic/stdio_bionic.cc',b'return bytes.size() + omitted;',b'return bytes.size();'),
+  ('compat/bionic/stdio_bionic.cc',b'size_t kept = count < Remaining() ? count : Remaining();',b'size_t kept = count;'),
+  ('compat/bionic/stdio_bionic.cc',b'out->bytes.resize(offset + kept);',b'out->bytes.resize(offset);'),
+  ('compat/bionic/stdio_bionic.cc',b'if (!valid) return -1;\n  if (n != 0) {',b'if (!valid) { if (n) buf[0] = 0; return -1; }\n  if (n != 0) {'),
+  # מעצב לא מוגבל שאינו חלק מהשכבה נשמר בגיבוב של הקצה הקודם.
+  ('compat/bionic/stdio_bionic.cc',b'std::memcpy(buf, s.c_str(), s.size() + 1);\n  return static_cast<int>(s.size());\n}\nint BIONIC_SYSV gesher_bionic_vfprintf',b'std::memcpy(buf, s.c_str(), s.size());\n  return static_cast<int>(s.size());\n}\nint BIONIC_SYSV gesher_bionic_vfprintf'),
+ ],
  'stdio-scan':[
   ('compat/posix/src/stdio_output.cc',b'thread_local State* scanning_stream = nullptr;',b'State* scanning_stream = nullptr;'),
   ('compat/posix/src/stdio_output.cc',b'scanning_stream->stream == stream && scanning_stream->live',b'true'),
@@ -982,6 +991,9 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת snprintf-bounds (#370).
+  ('tools/net-tcp-priority/qualified/snprintf-bounds-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/snprintf-bounds-source.patch',b'@@',b'@x'),
   # שכבת stdio-scan (#352).
   ('tools/net-tcp-priority/qualified/stdio-scan-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-scan-source.patch',b'@@',b'@x'),
