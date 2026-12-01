@@ -740,6 +740,9 @@ $ok = CheckOrdered 'services: gesher-app install and list: base.apk in data/app/
   'gesher-app: installed com.gesher.peer (version 1) in ',
   'gesher-app: com.gesher.lifecycle is installed and unchanged',
   "gesher-app: $expectedInstalledPackageCount installed packages",
+  # The built-in dictionary (#122) is part of the initial inventory and is listed first.
+  'package:com.android.providers.userdictionary version null (0) ',
+  '/framework/gesher-app.jar, 0 activities, 0 services, 1 providers',
   'package:com.gesher.lifecycle version 1.0 (1) ',
   '/app/com.gesher.lifecycle-1/base.apk, 1 activities, 0 services, 0 providers',
   'package:com.gesher.peer version 1.0 (1) ',
@@ -936,6 +939,8 @@ $code = [Math]::Max($code, $LASTEXITCODE)
 $ok = CheckOrdered 'services: gesher-app uninstall: the package''s code, data and entry removed' $out @(
   # The components fixture installed above replaces the removed peer fixture.
   'gesher-app: uninstalled com.gesher.peer', "gesher-app: $expectedInstalledPackageCount installed packages",
+  'package:com.android.providers.userdictionary version null (0) ',
+  '/framework/gesher-app.jar, 0 activities, 0 services, 1 providers',
   'package:com.gesher.lifecycle ', 'package:com.gesher.components ') $code
 if ($ok -and ($out.Contains('package:com.gesher.peer') -or (Test-Path (Join-Path $root 'data/app/com.gesher.peer-1')) -or
     (Get-Content (Join-Path $root 'data/system/packages.list') -Raw) -match 'com\.gesher\.peer')) {
