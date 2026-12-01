@@ -30,7 +30,7 @@ def render(source: str) -> str:
         "@ATTACH@": section(source, "  void Attach() {", "  // The thread is exiting."),
         "@DETACH@": section(source, "  void Detach() {", "  // Whether another thread may reuse"),
         "@PARK@": section(source, "  void Park() {", "  // One Jit per nesting depth:"),
-        "@LEASE@": section(source, "struct EnvRelease {", "uint64_t EnterGuest("),
+        "@LEASE@": section(source, "std::atomic<bool> g_fork_holds_all{false};", "uint64_t EnterGuest("),
     }
     template = (ROOT / "tests/native/arm64_tls_lifecycle_windows.cc.in").read_text(encoding="utf-8")
     for marker, body in sections.items():
