@@ -240,7 +240,7 @@ CheckTimed 'services: gesher-app parses lifecycle.apk with PackageParser2 (singl
   "-Xbootclasspath:$bcpApp", "-Ximage:$(NoDrive "$root/system")/framework/boot.art",
   '-Xint', '-Xusejit:false', 'com.gesher.app.Main', (NoDrive "$Dir/lifecycle.apk")) @(
   'gesher-app: com.gesher.lifecycle parsed by PackageParser2: 1 activities',
-    'gesher-app: stand-in services in this process: account, activity, activity_task, alarm, appops, appwidget, audio, auth, batteryproperties, batterystats, blob_store, clipboard, connectivity, content, country_detector, credential, crossprofileapps, device_identifiers, device_policy, deviceidle, display, domain_verification, dropbox, gesher.alert_window, gesher.bluetooth, gesher.camera_source, gesher.keystore, gesher.web_settings, gesher.wifi, grammatical_inflection, input, input_method, iphonesubinfo, isub, jobscheduler, locale, location, media_router, media_session, mount, notification, package, permission_checker, permissionmgr, phone, power, print, restrictions, rollback, search, sensitive_content_protection_service, shortcut, speech_recognition, statusbar, storagestats, telephony.registry, textservices, thermalservice, trust, uimode, uri_grants, usagestats, usb, user, vibrator_manager, wallpaper, webviewupdate, window',
+    'gesher-app: stand-in services in this process: account, activity, activity_task, alarm, appops, appwidget, audio, auth, batteryproperties, batterystats, blob_store, clipboard, connectivity, content, country_detector, credential, crossprofileapps, device_identifiers, device_policy, deviceidle, display, domain_verification, dropbox, gesher.alert_window, gesher.bluetooth, gesher.camera_source, gesher.keystore, gesher.nsd.registration, gesher.nsd.subscription, gesher.web_settings, gesher.wifi, grammatical_inflection, input, input_method, iphonesubinfo, isub, jobscheduler, locale, location, media_router, media_session, mount, notification, package, permission_checker, permissionmgr, phone, power, print, restrictions, rollback, search, sensitive_content_protection_service, shortcut, speech_recognition, statusbar, storagestats, telephony.registry, textservices, thermalservice, trust, uimode, uri_grants, usagestats, usb, user, vibrator_manager, wallpaper, webviewupdate, window',
   'gesher-app: com.gesher.lifecycle.LifecycleActivity onResume',
   'gesher-app: done') 300
 
@@ -582,7 +582,7 @@ Start-Sleep -Milliseconds 500
 $serverOut = (Get-Content "$logs/system_server.out" -Raw -ErrorAction SilentlyContinue) + ''
 $missing = @(
   'system_server: com.gesher.lifecycle parsed by PackageParser2: 1 activities',
-  'system_server: registered uri_grants, package, activity, activity_task, gesher.alert_window, window, display, user, restrictions, blob_store, rollback, input, audio, media_session, media_router, content, input_method, textservices, notification, uimode, mount',
+  'system_server: registered gesher.nsd.registration, gesher.nsd.subscription, uri_grants, package, activity, activity_task, gesher.alert_window, window, display, user, restrictions, blob_store, rollback, input, audio, media_session, media_router, content, input_method, textservices, notification, uimode, mount',
   'system_server: finishing com.gesher.lifecycle/com.gesher.lifecycle.LifecycleActivity (app-request)'
 ) | Where-Object { -not $serverOut.Contains($_) }
 if (-not $missing) {
@@ -1005,6 +1005,10 @@ if ($state) { foreach ($n in DeviceAlive $state) { Stop-Process -Id ([int]($n -s
 if ($failed -ne $failedBefore) { DeviceLogs }
 Remove-Item Env:GESHER_APP_WINDOW -ErrorAction SilentlyContinue
 
+# Actual persistent owner, installed application identity, independent binary
+# wire peer, immediate reuse, process death/uninstall and native retirement.
+. (Join-Path $PSScriptRoot '../run-nsd-registration-contract.ps1')
+
 # Manager construction and software-service completion contracts need no running
 # device, installed app, UI, or hardware. Keep their state separate from the
 # lifecycle fixtures above and never inherit a Binder device name.
@@ -1035,11 +1039,13 @@ try {
   CheckTimed 'services: DNS-SD state, cache expiry and cancellation ownership' "$Dir/dalvikvm.exe" `
     ($dvmContracts + 'gesher.services.NsdBrowseTransportTest') @('NsdBrowseTransportTest all passed: 189') 30
   . (Join-Path $PSScriptRoot '../run-nsd-browse-contract.ps1')
+  . (Join-Path $PSScriptRoot '../run-nsd-resolve-contract.ps1')
+  . (Join-Path $PSScriptRoot '../run-nsd-subscription-contract.ps1')
   $canonicalChecks = @(
     @{ Class = 'UserManagerProfilesTest'; Count = 49; Name = 'single-user profile, serial, identity and restriction contracts' },
     @{ Class = 'ApplicationRestrictionsTest'; Count = 16; Name = 'unmanaged restrictions queries and explicit unsupported approval' },
     @{ Class = 'BlobStoreContractTest'; Count = 87; Name = 'blob sessions, digest publication, quota admission, leases, and restart' },
-    @{ Class = 'NsdContractTest'; Count = 65; Name = 'DNS-SD request overloads, callback executors and discovery lifecycle' },
+    @{ Class = 'NsdContractTest'; Count = 60; Name = 'DNS-SD request overloads, callback executors and discovery lifecycle' },
     @{ Class = 'WifiUnsupportedTest'; Count = 51; Name = 'observed Wi-Fi state and unsupported controller mutations'; SystemContext = $true },
     @{ Class = 'WifiScannerUnsupportedTest'; Count = 8; Name = 'optional Wi-Fi scanner type resolves without hardware service'; SystemContext = $true },
     @{ Class = 'RoleManagerUnsupportedTest'; Count = 168; Name = 'RoleManager absence, permission, callback and mutation contracts' }

@@ -157,6 +157,9 @@ public final class PendingIntentContractTest {
             am = (IActivityManager)UNSAFE.allocateInstance(amType);
             Object callers = make(callersType, new Class<?>[]{pmType, atmType}, pm, atm);
             set(am, "mPm", pm); set(am, "mAtm", atm); set(am, "mCallers", callers);
+            // Unsafe allocation skips the observer list's field initializer.
+            try { set(am, "mProcessDeathObservers", new ArrayList<>()); }
+            catch (NoSuchFieldException baseline) { }
             // Unsafe skips these normal defaults used by real controller transitions.
             set(am, "mShortcutEvaluation", make(type("ShortcutProcessState$Evaluation"), new Class<?>[0]));
             set(am, "mShortcutAwake", (java.util.function.BooleanSupplier) () -> false);
