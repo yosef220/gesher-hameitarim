@@ -1,6 +1,7 @@
 /* Copyright (C) 2026 The Gesher Authors; SPDX-License-Identifier: Apache-2.0 */
-/* Native Settings presentation. Uses PermissionControl/PermissionFont from permission_dialog.inc. */
-enum { EXACT_ALARM_PACKAGES = 1201, EXACT_ALARM_ALLOWED = 1202 };
+/* Native Settings presentation. Uses PermissionControl/PermissionFont from permission_dialog.inc,
+ * and the host dialog theme (colors, fonts, buttons) like the other host dialogs. */
+enum { EXACT_ALARM_PACKAGES = 1201, EXACT_ALARM_ALLOWED = 1202, EXACT_ALARM_HEADING = 1203 };
 
 typedef struct {
   enum GesherUiLanguage language;
@@ -9,14 +10,17 @@ typedef struct {
   int count;
   int result;
   HFONT heading_font;
+  GesherHostTheme theme;
+  GesherHostIcons icons;
 } ExactAlarmDialogState;
 
 static BOOL ExactAlarmCreateControls(HWND dialog, ExactAlarmDialogState* state) {
+  GesherHostThemeInit(&state->theme, dialog);
   BOOL rtl = GesherUiRtl(state->language);
   DWORD reading = rtl ? WS_EX_RTLREADING : 0;
   DWORD alignment = rtl ? SS_RIGHT : SS_LEFT;
   HWND heading = PermissionControl(dialog, reading, L"STATIC", GesherUiText(state->language, "exact_alarm_title"),
-      alignment, -1, 16, 12, 258, 24);
+      alignment, EXACT_ALARM_HEADING, 16, 12, 258, 24);
   HWND label = PermissionControl(dialog, reading, L"STATIC", GesherUiText(state->language, "permission_app"),
       alignment, -1, 16, 43, 258, 14);
   HWND packages = PermissionControl(dialog, WS_EX_LTRREADING, L"COMBOBOX", L"",
@@ -26,13 +30,15 @@ static BOOL ExactAlarmCreateControls(HWND dialog, ExactAlarmDialogState* state) 
   HWND details = PermissionControl(dialog, reading, L"STATIC", GesherUiText(state->language,
       state->count == 0 ? "exact_alarm_empty" : "exact_alarm_detail"), alignment, -1, 16, 124, 258, 52);
   HWND close = PermissionControl(dialog, 0, L"BUTTON", GesherUiText(state->language, "exact_alarm_close"),
-      BS_DEFPUSHBUTTON | WS_TABSTOP, IDCANCEL, 108, 186, 76, 22);
+      BS_OWNERDRAW | WS_TABSTOP, IDCANCEL, 108, 186, 76, 22);
   HWND apply = PermissionControl(dialog, 0, L"BUTTON", GesherUiText(state->language, "exact_alarm_apply"),
-      BS_PUSHBUTTON | WS_TABSTOP, IDOK, 192, 186, 82, 22);
+      BS_OWNERDRAW | WS_TABSTOP, IDOK, 192, 186, 82, 22);
   if (!heading || !label || !packages || !allowed || !details || !close || !apply) {
     return FALSE;
   }
-  GesherHostSetFont(heading, &state->heading_font, 140, FW_SEMIBOLD);
+  GesherHostApplyFonts(dialog, &state->theme);
+  GesherHostSetFont(heading, &state->heading_font, 145, FW_SEMIBOLD);
+  GesherHostThemeControls(dialog, &state->theme);
   return TRUE;
 }
 
@@ -62,11 +68,17 @@ static INT_PTR CALLBACK ExactAlarmDialogProc(HWND dialog, UINT message, WPARAM w
       EnableWindow(packages, FALSE); EnableWindow(allowed, FALSE); EnableWindow(apply, FALSE);
     }
     SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
+    GesherHostSetIcons(dialog, &state->icons);
     SetForegroundWindow(dialog);
     SetFocus(close);
     return FALSE;
   }
   if (state == NULL) return FALSE;
+  if (message == GESHER_HOST_REFONT) {
+    GesherHostApplyFonts(dialog, &state->theme);
+    GesherHostSetFont(GetDlgItem(dialog, EXACT_ALARM_HEADING), &state->heading_font, 145, FW_SEMIBOLD);
+    return TRUE;
+  }
   if (message == WM_CLOSE) { EndDialog(dialog, IDCANCEL); return TRUE; }
   if (message == WM_COMMAND) {
     int command = LOWORD(wparam);
@@ -88,10 +100,11 @@ static INT_PTR CALLBACK ExactAlarmDialogProc(HWND dialog, UINT message, WPARAM w
   }
   if (message == WM_DESTROY) {
     if (state->heading_font) DeleteObject(state->heading_font);
+    GesherHostThemeDispose(&state->theme);
     SetWindowLongPtrW(dialog, DWLP_USER, 0);
     return TRUE;
   }
-  return FALSE;
+  return GesherHostThemeEvent(dialog, &state->theme, message, wparam, lparam, GESHER_HOST_NO_BRAND);
 }
 
 static int ExactAlarmDialog(enum GesherUiLanguage language, const WCHAR* const* packages,
@@ -114,6 +127,8 @@ static int ExactAlarmDialog(enum GesherUiLanguage language, const WCHAR* const* 
   for (SIZE_T i = 0; i < title_chars; ++i) *at++ = title[i];
   *at++ = 9;
   for (SIZE_T i = 0; i < sizeof(font) / sizeof(font[0]); ++i) *at++ = font[i];
+  GesherHostLoadIcons(&state.icons);
   DialogBoxIndirectParamW(GetModuleHandleW(NULL), dialog, NULL, ExactAlarmDialogProc, (LPARAM)&state);
+  GesherHostFreeIcons(&state.icons);
   return state.result;
 }

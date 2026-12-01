@@ -17,11 +17,14 @@
 
 #include <chrono>
 #include <cstring>
+#include <thread>
 
 #include "gesher_window.h"
 #include "layered_bitmap.h"
 #include "input_pane.h"
 #include "drop_target.h"
+#include <gesher/binder_endpoint.h>
+#include <gesher/drop_mount.h>
 #include "window_frame.h"
 
 namespace gesher {
@@ -360,14 +363,36 @@ void Window::Run(std::wstring title, int width, int height) {
                               r.bottom - r.top, static_cast<HWND>(owner_hwnd_), nullptr,
                               GetModuleHandleW(nullptr), this);
   const DWORD create_error = hwnd == nullptr ? GetLastError() : 0;
+  // גשר המיתרים: כותרת בצבעי מסך הפתיחה, כך שהחלון ממשיך אותו בלי קפיצה.
+  if (hwnd != nullptr && !popup_) {
+    window_presentation::ApplyFrameCaption(hwnd, window_presentation::CurrentFrameLook());
+  }
   if (hwnd != nullptr && !popup_) {
     std::wstring id = ProcessAppUserModelId();
     if (!id.empty() && SUCCEEDED(SetWindowAppUserModelId(hwnd, id))) {
       app_user_model_id_ = Narrow(id);
     }
   }
+  std::shared_ptr<gesher::drop_mount::Channel> hosted_drop;
+  std::thread hosted_poll;
   if (hwnd != nullptr) {
-    gesher::windows::RegisterWindowDropTarget(hwnd);
+    if (gesher::binder_endpoint::Current().IsGuest()) hosted_drop = gesher::drop_mount::Channel::Attach(hwnd);
+    if (!hosted_drop) {
+      gesher::windows::RegisterWindowDropTarget(hwnd);
+    } else {
+      hosted_poll = std::thread([hosted_drop, hwnd] {
+        gesher::drop_mount::Event event;
+        while (hosted_drop->Poll(&event)) {
+          if (event.action) {
+            gesher::windows::DispatchDragToSession(hwnd, static_cast<int>(event.action), event.x, event.y,
+                event.paths.empty() ? nullptr : &event.paths, event.text, event.file_drag, true);
+          } else {
+            Sleep(22);
+          }
+        }
+        if (!hosted_drop->Detached()) hosted_drop->Close();
+      });
+    }
   }
   {
     std::lock_guard<std::mutex> lock(create_mutex_);
@@ -413,7 +438,10 @@ void Window::Run(std::wstring title, int width, int height) {
     }
   }
   layered_bitmap_.reset();
-  if (hwnd != nullptr) {
+  if (hosted_drop) {
+    hosted_drop->Detach();
+    hosted_poll.join();
+  } else if (hwnd != nullptr) {
     gesher::windows::RevokeWindowDropTarget(hwnd);
   }
   if (SUCCEEDED(ole)) {
@@ -769,6 +797,15 @@ intptr_t Window::HandleMessage(unsigned msg, uintptr_t wparam, intptr_t lparam) 
     }
     case WM_MOVE:
       if (input_pane_screen_[3] > input_pane_screen_[1]) UpdateInputPane();
+      return -1;
+    case WM_SETTINGCHANGE:
+      // החלפת בהיר/כהה או ניגודיות גבוהה: הכותרת והסרגל מתעדכנים בלי להפעיל מחדש את האפליקציה.
+      // ההודעה ממשיכה גם לברירת המחדל, כמו קודם.
+      if (!popup_ && window_presentation::IsThemeSettingChange(wparam, lparam)) {
+        window_presentation::RefreshFrameLook();
+        window_presentation::ApplyFrameCaption(hwnd, window_presentation::CurrentFrameLook());
+        PaintBackBar(hwnd);
+      }
       return -1;
     case WM_NCCALCSIZE:
     case WM_NCHITTEST:
