@@ -957,7 +957,8 @@ public final class AccountManagerService extends IAccountManager.Default {
         for (Map.Entry<Account, Entry> item : mAccounts.entrySet()) {
             Account account = item.getKey();
             Entry e = item.getValue();
-            if (synthetic(account, e) || hasControl(account.type) || hasControl(account.name)) continue;
+            // אחרי #464 אין חשבון Google סינתטי: הוא מעולם לא נשמר ב-mAccounts, ולכן אין מה לסנן.
+            if (hasControl(account.type) || hasControl(account.name)) continue;
             String owner = e.owner == null ? "" : e.owner;
             if (hasControl(owner)) continue;
             rows.add(account.type + "\t" + account.name + "\t" + owner);
@@ -986,7 +987,7 @@ public final class AccountManagerService extends IAccountManager.Default {
         AccountChange change;
         synchronized (this) {
             Entry removed = mAccounts.get(account);
-            if (removed == null || synthetic(account, removed)) return false;
+            if (removed == null) return false;
             change = captureChange(account, true, removed, true);
             beginMutation(); mAccounts.remove(account); save();
         }
