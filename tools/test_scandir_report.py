@@ -10,10 +10,15 @@ from pathlib import Path, PurePosixPath
 import random
 import re
 import statistics
+import subprocess
 import tarfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / 'docs/research/scandir-stable-sort-2026-11-23.json'
+# הקומיט של #430 שמולו הדוח נבדק: ראש ה-PR, שהעץ שלו הוא המיזוג הקנוני עם main של אז ועוד שני הקבצים שהנעיצה הנוכחית מנרמלת
+# (ci.yml והמאמת). הוא נשאר בהיסטוריה של topic/pr-430 (ושל product אחרי המיזוג).
+REVIEWED_COMMIT = '3a309b747fc604f84fa20a42bbd875d706116d6d'
 checks = 0
 
 def require(value, label):
@@ -53,7 +58,20 @@ def main():
         require(digest(members[path]) == expected['sha256'], 'member digest: ' + path)
         require(len(members[path]) == expected['bytes'], 'member size: ' + path)
     from scandir_ci_integration import historical_sources
-    source_bytes = historical_sources(ROOT, report, members, 'f6bfd6c916300cbf95b31a6de4ad394b3c6da13cdd189339c0fc823a167481cd')
+    # הדוח נועץ את המקורות כפי שהיו בעץ של ה-PR. בעץ המשולב קבצים אלה כוללים גם שינויים של פריטים אחרים (ci.yml, ‏posix_bionic.cc,
+    # ‏libc_test.c, בדיקות הנעיצה), ולכן הבייטים הנוכחיים לא יכולים להיות שווים לנעוצים. מנרמלים מול הקומיט של ה-PR, ובנפרד
+    # מוכיחים למטה שהרכיב שנמדד (קטע הספרייה של posix_bionic.cc) זהה בקובץ הנוכחי.
+    with tempfile.TemporaryDirectory(prefix='gesher-scandir-reviewed-') as temporary:
+        reviewed_root = Path(temporary)
+        for name in [*report['sources'], 'tools/scandir_ci_integration.py']:
+            (reviewed_root / name).parent.mkdir(parents=True, exist_ok=True)
+            (reviewed_root / name).write_bytes(subprocess.check_output(['git', 'show', REVIEWED_COMMIT + ':' + name], cwd=ROOT))
+        source_bytes = historical_sources(reviewed_root, report, members, 'f6bfd6c916300cbf95b31a6de4ad394b3c6da13cdd189339c0fc823a167481cd')
+    start, end = 'struct BionicDirent {', '// --- the *at() calls and other path calls'
+    now = (ROOT / 'compat/bionic/posix_bionic.cc').read_text()
+    then = source_bytes['compat/bionic/posix_bionic.cc'].decode()
+    require(now.count(start) == now.count(end) == then.count(start) == then.count(end) == 1, 'directory section boundaries')
+    require(now[now.index(start):now.index(end)] == then[then.index(start):then.index(end)], 'measured directory component unchanged in the current tree')
     for path, expected in report['sources'].items():
         require(digest(source_bytes[path]) == expected, 'current source: ' + path)
         require(digest(members['repo/' + path]) == expected, 'archived source: ' + path)
