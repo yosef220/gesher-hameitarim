@@ -452,6 +452,17 @@ public final class PackageServiceQueriesTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // Hosted package identities now use the real FileChannel admission lock.
+        // Raw ART entries need the same native bootstrap as system_server before
+        // touching PackageManagerService or the hosted providers' static state.
+        System.loadLibrary("android_runtime");
+        contracts(args);
+    }
+
+    /** The contracts without the native bootstrap, for a host that supplies its own. */
+    public static void contracts() throws Exception { contracts(new String[0]); }
+
+    public static void contracts(String[] args) throws Exception {
         Field singleton = Unsafe.class.getDeclaredField("theUnsafe");
         singleton.setAccessible(true);
         Unsafe unsafe = (Unsafe) singleton.get(null);
