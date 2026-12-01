@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -31,6 +32,7 @@ using HANDLE = void*;
 using DWORD = unsigned long;
 constexpr unsigned GENERIC_READ=1, GENERIC_WRITE=2, FILE_SHARE_READ=1, FILE_SHARE_WRITE=2, OPEN_EXISTING=3;
 constexpr unsigned HANDLE_FLAG_INHERIT=1;
+constexpr DWORD SYNCHRONIZE=0x00100000;  // ערך Win32, כמו ב-winnt.h: kReadOnlyEvent בייצור משתמש בו.
 constexpr int _O_RDWR=O_RDWR, _O_NOINHERIT=O_CLOEXEC;
 const HANDLE INVALID_HANDLE_VALUE=reinterpret_cast<HANDLE>(-1);
 static int ToFd(HANDLE h) { return static_cast<int>(reinterpret_cast<intptr_t>(h))-1; }
@@ -90,12 +92,23 @@ int FailWithLastError() { return errno=static_cast<int>(last_error),-1; }
 int ErrnoFromWin32(DWORD error) { return static_cast<int>(error); }
 int CrtResult(int value) { return value; }
 HANDLE HandleFromFd(int fd) { return ToHandle(fd); }
-int SetDescriptorKind(int fd,DescriptorKind kind) {
-  Check(kind==DescriptorKind::kUnshareable,"fence placeholder remains unshareable at launch");
-  if (fail_kind) { fail_kind=false; return errno=ENOMEM,-1; }
+// ReserveFd הנוכחי (אחרי עבודת ה-OFD) פותח את ה-placeholder ב-OpenDescriptorPlaceholder, רושם בעל OFD אחד ב-RegisterOfd, ורק אחר כך קובע
+// את הסוג. ההזרקה fail_kind נשארת על קביעת הסוג, שאחרי הרישום, כך שהכשל חייב לשחרר את בעל ה-OFD שכבר נרשם (ForgetOfd) ולסגור את ה-descriptor.
+HANDLE OpenDescriptorPlaceholder() { return CreateFileW(L"NUL",0,0,nullptr,0,0,nullptr); }
+int RegisterOfd(int fd,int) {
   Check(!ofd_owners[fd],"reservation installs one OFD owner");
   ofd_owners[fd]=true; ++live_ofds;
   return 0;
+}
+void ForgetOfd(int fd) { if (ofd_owners[fd]) { ofd_owners[fd]=false; --live_ofds; } }
+int SetDescriptorKind(int fd,DescriptorKind kind) {
+  Check(kind==DescriptorKind::kUnshareable,"fence placeholder remains unshareable at launch");
+  Check(ofd_owners[fd],"the OFD owner is registered before the descriptor kind is set");
+  if (fail_kind) { fail_kind=false; return errno=ENOMEM,-1; }
+  return 0;
+}
+static int64_t MonotonicNanos() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()+1;
 }
 // Declared CRT/OFD cleanup adapter: the tested Register must call the production
 // private-duplicate cleanup boundary, not abandon its reserved descriptor.
