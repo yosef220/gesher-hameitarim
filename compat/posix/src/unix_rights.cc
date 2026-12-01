@@ -24,11 +24,18 @@
 #include <vector>
 
 #include "binder_internal.h"
+#include <gesher/binder_endpoint.h>
+
 #include "binder_wire.h"
 #include "event_internal.h"
 #include "internal.h"
+#include "native_fence_internal.h"
 #include "socket_internal.h"
 #include "record_lock_descriptors.h"
+// The fork set (gesher/fork.h); absent where a host test compiles this file alone.
+#if __has_include(<gesher/fork.h>)
+#include <gesher/fork.h>
+#endif
 
 namespace gesher {
 namespace {
@@ -93,14 +100,18 @@ HANDLE Connect() {
   const std::wstring name = std::wstring(wire::kPipePrefix) + Widen(device.c_str());
   HANDLE pipe = INVALID_HANDLE_VALUE;
   for (int attempt = 0; attempt < 50 && pipe == INVALID_HANDLE_VALUE; ++attempt) {
-    pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0,
-                       nullptr);
+    pipe = CreateFileW(name.c_str(), wire::kPipeClientAccess, 0, nullptr, OPEN_EXISTING,
+                       SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
     if (pipe == INVALID_HANDLE_VALUE) {
       if (GetLastError() != ERROR_PIPE_BUSY) return INVALID_HANDLE_VALUE;
       WaitNamedPipeW(name.c_str(), 100);
     }
   }
   if (pipe == INVALID_HANDLE_VALUE) return pipe;
+  if (!binder_endpoint::Current().VerifyPipe(pipe)) {
+    CloseHandle(pipe);
+    return INVALID_HANDLE_VALUE;
+  }
   Request hello;
   hello.Put<uint32_t>(wire::kHelloRights);
   hello.Put<uint32_t>(wire::kMagic);
@@ -165,10 +176,12 @@ bool ReadDelivered(Reply& reply, std::vector<int>* fds, bool adopt, bool close_o
       continue;
     }
     const bool socket = kind == wire::kSocketFileDescription;
+    const bool fence = kind == wire::kNativeFenceFileDescription;
     if (handle > UINTPTR_MAX || shared_handle > UINTPTR_MAX ||
         (socket ? shared != nullptr || (metadata & kTransferredSocket) == 0
-                : kind > static_cast<uint32_t>(DescriptorKind::kRandom) ||
-                  shared == nullptr || metadata != 0)) {
+         : fence ? shared != nullptr || metadata != kTransferredCompletedFence
+                 : kind > static_cast<uint32_t>(DescriptorKind::kRandom) ||
+                   shared == nullptr || metadata != 0)) {
       CloseHandle(h);
       if (shared) CloseHandle(shared);
       fds->push_back(-1);
@@ -176,6 +189,10 @@ bool ReadDelivered(Reply& reply, std::vector<int>* fds, bool adopt, bool close_o
     }
     if (socket) {
       fds->push_back(AdoptSocket(reinterpret_cast<uintptr_t>(h), metadata));
+    } else if (fence) {
+      // Adoption consumes the handle and admits only an immutable, signaled,
+      // read-only Gesher completion event (native_fence.cc).
+      fds->push_back(AdoptNativeFence(h, metadata));
     } else {
       // Adoption consumes both handles, including on a failed/retired group.
       fds->push_back(AdoptFileDescription(h, shared, static_cast<DescriptorKind>(kind), close_on_exec));
@@ -253,12 +270,15 @@ bool DepositRights(const std::vector<int>& fds, uint64_t queue, uint64_t positio
   for (int fd : fds) {
     uintptr_t handle;
     uint64_t metadata;
-    bool socket;
+    bool socket = false, fence = false;
     DescriptorSnapshotPtr snapshot;
     {
       record_locks::DescriptorGuard guard;
-      socket = TransferSocket(fd, &handle, &metadata);
-      if (socket) {
+      // A completed native fence travels as its typed read-only event, not as
+      // the NUL reservation behind its descriptor (which cannot be shared).
+      fence = TransferNativeFence(fd, &handle, &metadata);
+      socket = !fence && TransferSocket(fd, &handle, &metadata);
+      if (socket || fence) {
         snapshot = std::make_shared<DescriptorSnapshot>();
         if (!DuplicateHandle(GetCurrentProcess(), reinterpret_cast<HANDLE>(handle),
                              GetCurrentProcess(), &snapshot->handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
@@ -268,13 +288,16 @@ bool DepositRights(const std::vector<int>& fds, uint64_t queue, uint64_t positio
       }
     }
     if (!snapshot) return false;
-    if (!socket && snapshot->kind == DescriptorKind::kUnshareable) return errno = EINVAL, false;
-    HANDLE shared = socket ? nullptr : ShareFileDescription(snapshot);
-    if (!socket && !shared) return false;
+    const bool typed = socket || fence;
+    if (!typed && snapshot->kind == DescriptorKind::kUnshareable) return errno = EINVAL, false;
+    HANDLE shared = typed ? nullptr : ShareFileDescription(snapshot);
+    if (!typed && !shared) return false;
     request.Put<uint64_t>(reinterpret_cast<uintptr_t>(snapshot->handle));
-    request.Put<uint64_t>(socket ? metadata : 0);
+    request.Put<uint64_t>(typed ? metadata : 0);
     request.Put<uint64_t>(reinterpret_cast<uintptr_t>(shared));
-    request.Put<uint32_t>(socket ? wire::kSocketFileDescription : static_cast<uint32_t>(snapshot->kind));
+    request.Put<uint32_t>(socket ? wire::kSocketFileDescription
+                          : fence ? wire::kNativeFenceFileDescription
+                                  : static_cast<uint32_t>(snapshot->kind));
     pins.push_back(std::move(snapshot));
   }
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -327,3 +350,8 @@ bool RightsDue(uint16_t port, uint64_t end) {
 }
 
 }  // namespace gesher
+
+#ifdef GESHER_FORK_LOCK
+// fork (gesher/fork.h).
+GESHER_FORK_LOCK(gesher::kForkOrderSubsystem, std::mutex, gesher::g_mutex);
+#endif

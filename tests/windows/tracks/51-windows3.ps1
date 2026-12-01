@@ -26,6 +26,7 @@
 #    windows (ADR 0088), so each task is a window of its own.
 # In a single process (gesher-app --window) and on the Gesher device.
 . "$PSScriptRoot/../graphics/WindowChecks.ps1"
+. "$PSScriptRoot/../clipboard/NativeForeground.ps1"
 if (-not ('ImeInput' -as [type])) { Add-Type -Path "$PSScriptRoot/../ime/ImeInput.cs" }
 if (-not ('GesherW3Win32' -as [type])) {
   Add-Type -TypeDefinition @'
@@ -39,9 +40,27 @@ public static class GesherW3Win32 {
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
   [StructLayout(LayoutKind.Sequential)] struct FILETIME { public uint Low, High; }
   [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out FILETIME created, out FILETIME exited, out FILETIME kernel, out FILETIME user);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int cls, out uint value, int size, out int written);
+  public static bool IsAppContainer(uint pid) {
+    var process = OpenProcess(0x1000, false, pid);
+    if (process == IntPtr.Zero) return false;
+    try {
+      IntPtr token;
+      if (!OpenProcessToken(process, 8, out token)) return false;
+      try {
+        uint value; int written;
+        return GetTokenInformation(token, 29, out value, 4, out written) && written == 4 && value != 0;
+      } finally { CloseHandle(token); }
+    } finally { CloseHandle(process); }
+  }
   public static ulong Generation(System.Diagnostics.Process process) {
     FILETIME c, e, k, u;
     if (!GetProcessTimes(process.Handle, out c, out e, out k, out u)) throw new InvalidOperationException("GetProcessTimes failed");
@@ -232,13 +251,15 @@ function W3BackChecks([string] $Mode, [IntPtr] $app, [scriptblock] $ReadLog,
   if (-not $visible) { $out += 'the window was hidden (no taskbar button)' }
   if ($RequireClipboardDenial) {
     $foreign = $null
+    $foregroundHelper = $null
     $folder = Join-Path $env:RUNNER_TEMP "clipboard-foreground-$([Guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $folder | Out-Null
     $receiptPath = Join-Path $folder 'window.json'; $stopPath = Join-Path $folder 'stop'
     $foreignWindow = [IntPtr]::Zero
     try {
-      $foreign = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-File',
-        "`"$PSScriptRoot/../clipboard/ForeignForeground.ps1`"", '-Receipt', "`"$receiptPath`"", '-Stop', "`"$stopPath`"") -PassThru -WindowStyle Hidden
+      $foregroundHelper = Start-GesherForegroundHelper -Executable "$Dir/clipboard_foreground.exe" `
+        -Receipt $receiptPath -Stop $stopPath -Diagnostics $folder
+      $foreign = $foregroundHelper.Process
       $deadline = (Get-Date).AddSeconds(15)
       while (-not (Test-Path $receiptPath) -and -not $foreign.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
       if (-not (Test-Path $receiptPath)) { throw 'owned foreground window did not start' }
@@ -250,8 +271,7 @@ function W3BackChecks([string] $Mode, [IntPtr] $app, [scriptblock] $ReadLog,
       [void][GesherW3Win32]::ShowWindowAsync($foreignWindow, 5)
       if (-not [ImeInput]::Foreground($foreignWindow)) { throw 'owned foreign window did not become the actual foreground window' }
       $token = [Guid]::NewGuid().ToString('N')
-      Set-Clipboard -Value "background-denial-$token"
-      if ((Get-Clipboard -Raw) -cne "background-denial-$token") { throw 'denial probe needs a real nonempty Windows clipboard' }
+      Set-GesherClipboardText -Text "background-denial-$token"
       if ([ImeInput]::GetForegroundWindow() -ne $foreignWindow) { throw 'foreground changed before the application probe' }
       $request = $env:GESHER_WINAPP_CLIPBOARD_PROBE
       if (-not $request -or (Test-Path $request)) { throw 'background request path is absent or reused' }
@@ -266,12 +286,7 @@ function W3BackChecks([string] $Mode, [IntPtr] $app, [scriptblock] $ReadLog,
       Write-Host "CLIPBOARD_FOREGROUND hwnd=$foreignWindow pid=$($foreign.Id) created=$($receipt.created) appPid=$([GesherWin32]::ProcessId($app)) probe=$token"
     } catch { $out += "background-denial prerequisite: $_" }
     finally {
-      [IO.File]::WriteAllText($stopPath, 'stop')
-      if ($foreign) {
-        if (-not $foreign.WaitForExit(10000)) { $foreign.Kill(); $out += 'owned foreground helper did not retire'; [void]$foreign.WaitForExit(5000) }
-        elseif ($foreign.ExitCode -ne 0) { $out += "owned foreground helper exited $($foreign.ExitCode)" }
-        $foreign.Dispose()
-      }
+      $out += @(Stop-GesherForegroundHelper $foregroundHelper)
       if ($foreignWindow -ne [IntPtr]::Zero -and [GesherWin32]::IsWindow($foreignWindow)) { $out += 'owned foreground HWND leaked after helper retirement' }
     }
   }
@@ -526,6 +541,95 @@ function W3Run([string] $Mode, [string] $Title, [string[]] $Arguments, [scriptbl
   }
 }
 
+# PR #270: full ART lifecycle and real HWND evidence. A floating theme cannot make an
+# activity a popup of a finishing splash or an activity in a different Android task.
+function W3FloatingRootChecks([string] $Mode, [IntPtr] $app, [scriptblock] $ReadLog,
+                              [bool] $SameTask, [bool] $Shared) {
+  $out = @()
+  $mark = W3Mark $ReadLog
+  [GesherWin32]::SetClientSize($app, 420, 620)
+  if (-not (W3WaitSize $app '420x620')) { $out += 'could not resize the floating splash' }
+  if (-not (W3Wait $ReadLog $mark 'FloatingSplashActivity onConfigurationChanged: portrait, 420x620 dp' 30).Success) {
+    $out += 'the splash did not observe its real resize'
+  }
+  [void][GesherWin32]::SetWindowPos($app, [IntPtr]::Zero, 137, 113, 0, 0, 0x0015)  # NOSIZE, NOZORDER, NOACTIVATE
+  $place = [GesherW3Win32]::ClientOnScreen($app)
+  $ready = [regex]::Matches("$(& $ReadLog)", 'FloatingSplashActivity ready task (\d+), same at (\d+),(\d+), other at (\d+),(\d+)') | Select-Object -Last 1
+  if ($null -eq $ready) { W3Check $Mode 'floating root fixture is ready' @('no splash layout'); return }
+  $sourceTask = [int]$ready.Groups[1].Value
+  $button = if ($SameTask) { 2 } else { 4 }
+  $mark = W3Mark $ReadLog
+  [GesherWin32]::Click($app, [int]$ready.Groups[$button].Value, [int]$ready.Groups[$button + 1].Value)
+  # Accept a popup log as evidence too, so a bad implementation fails its ownership
+  # assertions instead of waiting for a top-level-only first-frame message.
+  $window = W3Wait $ReadLog $mark 'window "Gesher windows3 floating root" [^\r\n]*hwnd 0x([0-9a-f]+)' 60
+  if (-not $window.Success) { W3Check $Mode 'floating activity obtains a real window' @('no root HWND'); return }
+  $hwnd = [IntPtr][Convert]::ToInt64($window.Groups[1].Value, 16)
+  try {
+    $rootReady = W3Wait $ReadLog $mark 'FloatingRootActivity ready task (\d+), click at (\d+),(\d+)' 30
+    if (-not $rootReady.Success) { $out += 'no successor layout/task report' }
+    elseif ($SameTask -ne ([int]$rootReady.Groups[1].Value -eq $sourceTask)) {
+      $out += "wrong task identity: splash $sourceTask, successor $($rootReady.Groups[1].Value), same-task $SameTask"
+    }
+    if ($SameTask) {
+      if (-not (W3Wait $ReadLog $mark 'FloatingSplashActivity replacement requested, finishing true' 30).Success) { $out += 'splash did not request finish in its launch callback' }
+      if (-not (W3Wait $ReadLog $mark 'FloatingSplashActivity onDestroy \(finishing\)' 30).Success) { $out += 'finishing splash was not destroyed' }
+      $deadline = (Get-Date).AddSeconds(15)
+      while ([GesherWin32]::IsWindow($app) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+      if ([GesherWin32]::IsWindow($app)) { $out += 'finished splash retained its native window' }
+    } else {
+      if (-not [GesherWin32]::IsWindowVisible($app)) { $out += 'floating task hid the source task' }
+      if ((W3After $ReadLog $mark).Contains('FloatingSplashActivity onDestroy')) { $out += 'floating task destroyed the source activity' }
+    }
+    if (-not [GesherWin32]::IsWindow($hwnd) -or -not [GesherWin32]::IsWindowVisible($hwnd)) { $out += 'floating root HWND did not remain alive and visible' }
+    if ($hwnd -eq $app) { $out += 'successor reused the source HWND' }
+    $owner = [GesherW3Win32]::GetWindow($hwnd, 4)  # GW_OWNER
+    $style = [GesherW3Win32]::GetWindowLongPtr($hwnd, -16).ToInt64() -band 0xffffffffL
+    if ($owner -ne [IntPtr]::Zero) { $out += "root acquired an owner HWND: $owner" }
+    if (($style -band 0x80000000L) -ne 0 -or ($style -band 0x00c00000L) -ne 0x00c00000L) { $out += "root is not a decorated top-level window (style $style)" }
+    if ($SameTask -or $Shared) {
+      $deadline = (Get-Date).AddSeconds(15)
+      do {
+        $there = [GesherW3Win32]::ClientOnScreen($hwnd)
+        if (($there -join ',') -eq ($place -join ',')) { break }
+        Start-Sleep -Milliseconds 100
+      } while ((Get-Date) -lt $deadline)
+      if (($there -join ',') -ne ($place -join ',')) { $out += "root bounds $($there -join ',') differ from source $($place -join ',')" }
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+      $green = W3Share $hwnd 0x00ff00
+      if ($green -ge 0.9) { break }
+      Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    if ($green -lt 0.9) { $out += 'floating root content did not render after the transition' }
+    if ($rootReady.Success) {
+      $clickMark = W3Mark $ReadLog
+      $rootReady = [regex]::Matches("$(& $ReadLog)", 'FloatingRootActivity ready task (\d+), click at (\d+),(\d+)') | Select-Object -Last 1
+      [GesherWin32]::Click($hwnd, [int]$rootReady.Groups[2].Value, [int]$rootReady.Groups[3].Value)
+      if (-not (W3Wait $ReadLog $clickMark 'FloatingRootActivity content clicked' 15).Success) { $out += 'floating root stopped accepting input' }
+    }
+  } finally {
+    [void][GesherWin32]::PostMessageW($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+  }
+  if (-not (W3Wait $ReadLog $mark 'FloatingRootActivity onDestroy \(finishing\)' 30).Success) { $out += 'closing the floating root did not finish it' }
+  if (-not $SameTask -and -not [GesherWin32]::IsWindowVisible($app)) { $out += 'closing the floating task removed the source window' }
+  W3Check $Mode 'floating root keeps task identity, top-level ownership, native placement, pixels and input' $out "same-task $SameTask, shared $Shared"
+}
+
+function W3FloatingRootRuns([string] $Mode, [bool] $Shared) {
+  foreach ($sameTask in @($true, $false)) {
+    $scenario = {
+      param($app, $readLog)
+      W3FloatingRootChecks $Mode $app $readLog $sameTask $Shared
+    }.GetNewClosure()
+    W3Run "$Mode, floating root, same-task $sameTask" 'Gesher windows3 floating splash' @(
+      'com.gesher.app.Launcher', 'launch', $apkW3, '--window', '--activity', '.FloatingSplashActivity'
+    ) $scenario @('FloatingRootActivity onDestroy (finishing)', 'FloatingSplashActivity onDestroy (finishing)',
+                 'gesher-app: the process of com.gesher.winapp ended (exit code 0)', 'gesher-app: done')
+  }
+}
+
 $apkW3 = NoDrive "$Dir/winapp.apk"
 $single = 'single process'
 
@@ -583,6 +687,42 @@ try {
   }
 } finally {
   foreach ($entry in $standaloneSavedEnvironment.GetEnumerator()) {
+    [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
+  }
+}
+
+# Exercise the same Android APIs against the live Windows clipboard from the
+# actual signed, host-admitted single-process AppContainer.
+$protectedClipboardEnvironment = @{}
+foreach ($name in @('ANDROID_DATA', 'GESHER_LOGS', 'GESHER_SANDBOX',
+                    'GESHER_IDLE_TIMEOUT', 'GESHER_WINAPP_CLIPBOARD_PROBE')) {
+  $protectedClipboardEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+try {
+  $profile = Join-Path $env:RUNNER_TEMP "cohost-clipboard-$([Guid]::NewGuid().ToString('N'))"
+  $callerData = Join-Path $profile 'caller data'
+  New-Item -ItemType Directory -Path $callerData -Force | Out-Null
+  $env:ANDROID_DATA = NoDrive $profile
+  $env:GESHER_LOGS = NoDrive (Join-Path $profile 'logs')
+  $env:GESHER_SANDBOX = 'appcontainer-trusted'
+  $env:GESHER_IDLE_TIMEOUT = '4'
+  $env:GESHER_WINAPP_CLIPBOARD_PROBE = NoDrive (Join-Path $callerData 'background.request')
+  $protectedCohost = 'protected single process'
+  W3Run $protectedCohost 'Gesher windows3 main' @('com.gesher.app.Launcher', 'launch-cohost', $apkW3,
+      '--window', '--display', '400x800@160', '--data-dir', (NoDrive $callerData)) {
+    param($app, $readLog)
+    $isContained = [GesherW3Win32]::IsAppContainer([GesherWin32]::ProcessId($app))
+    $errors = @()
+    if (-not $isContained) { $errors += 'actual Activity window must be owned by an AppContainer' }
+    W3Check $protectedCohost 'authenticates the actual window owner' $errors
+    if ($isContained) {
+      [void](WaitForLog $readLog 'MainActivity laid out' 60)
+      W3ClipChecks $protectedCohost $app $readLog
+      W3BackChecks $protectedCohost $app $readLog $true
+    }
+  } @('winapp identity foreign clipboard package rejected', 'MainActivity onDestroy (finishing)', 'gesher-app: done')
+} finally {
+  foreach ($entry in $protectedClipboardEnvironment.GetEnumerator()) {
     [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
   }
 }
@@ -653,6 +793,7 @@ try {
     param($app, $readLog)
     W3ResumeTaskChecks $device $app $readLog
   } @('ResumeTaskActivity onDestroy (finishing)', 'gesher-app: the process of com.gesher.winapp ended (exit code 0)', 'gesher-app: done')
+  W3FloatingRootRuns "$device, separate windows" $false
 } finally {
   $shutdownLog = Join-Path $env:RUNNER_TEMP 'windows3-device-shutdown.log'
   $sd = Start-Process "$Dir/dalvikvm.exe" -ArgumentList (@($dvmW3) + 'com.gesher.app.Launcher', 'shutdown') `
@@ -749,6 +890,7 @@ try {
     Start-Sleep 2
     W3OneWindowChecks $shared $app $readLog
   } @('OtherTaskActivity onDestroy', 'gesher-app: the process of com.gesher.winapp ended (exit code 0)', 'gesher-app: done')
+  W3FloatingRootRuns $shared $true
 } finally {
   $shutdownLog = Join-Path $env:RUNNER_TEMP 'windows3-shared-shutdown.log'
   $sd = Start-Process "$Dir/dalvikvm.exe" -ArgumentList (@($dvmW3) + 'com.gesher.app.Launcher', 'shutdown') `

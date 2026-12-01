@@ -30,11 +30,15 @@
 #include "descriptor_resources.h"
 #include "event_internal.h"
 #include "internal.h"
+#include "netlink_internal.h"
+#include "native_fence_internal.h"
 #include "revocable_internal.h"
 #include "pipe_io.h"
 #include "poll_scratch.h"
 #include "record_lock_descriptors.h"
 #include "socket_internal.h"
+#include "startup_null.h"
+#include <gesher/binder_bootstrap.h>
 
 namespace gesher {
 namespace {
@@ -124,15 +128,112 @@ int ReadDevice(Device device, void* buf, unsigned int count) {
 
 }  // namespace
 
-int ReserveFd() {
+namespace {
+
+class AppContainerNull {
+ public:
+  AppContainerNull() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return;
+    DWORD contained = 0;
+    DWORD size = 0;
+    const bool queried = GetTokenInformation(token, TokenIsAppContainer, &contained,
+                                             sizeof(contained), &size) != FALSE;
+    CloseHandle(token);
+    if (!queried || contained == 0) return;
+    contained_ = true;
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    GetStartupInfoW(&startup);
+    binder_bootstrap::Startup launch;
+    if (binder_bootstrap::ReadStartup(binder_bootstrap::Endpoint::kApplication, &launch) ||
+        binder_bootstrap::ReadStartup(binder_bootstrap::Endpoint::kStandalone, &launch)) {
+      HANDLE inherited = binder_bootstrap::DecodeHandle(launch.null_device);
+      handle_ = DuplicateVerifiedNull(inherited);
+      if (inherited != startup.hStdInput && inherited != startup.hStdOutput &&
+          inherited != startup.hStdError) CloseHandle(inherited);
+      verified_writable_ = handle_ != nullptr;
+      if (handle_ != nullptr) return;
+    }
+    if ((startup.dwFlags & STARTF_USESTDHANDLES) != 0 && startup.hStdInput != nullptr &&
+        startup.hStdInput != INVALID_HANDLE_VALUE) {
+      handle_ = DuplicateVerifiedNull(startup.hStdInput);
+    }
+  }
+
+  ~AppContainerNull() {
+    if (handle_ != nullptr) CloseHandle(handle_);
+  }
+
+  HANDLE NewPlaceholder(bool inheritable) const {
+    if (!contained_) return INVALID_HANDLE_VALUE;
+    HANDLE duplicate;
+    if (handle_ != nullptr && DuplicateHandle(GetCurrentProcess(), handle_, GetCurrentProcess(),
+                                              &duplicate, 0, inheritable, DUPLICATE_SAME_ACCESS)) {
+      return duplicate;
+    }
+    // Child stdio can be redirected across exec. A closed private pipe
+    // supplies a CRT slot while the descriptor's owner handles all I/O.
+    HANDLE read_end;
+    HANDLE write_end;
+    SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, inheritable};
+    if (!CreatePipe(&read_end, &write_end, &attributes, 0)) return INVALID_HANDLE_VALUE;
+    CloseHandle(write_end);
+    return read_end;
+  }
+
+  HANDLE NewNull(DWORD access, bool inheritable) const {
+    HANDLE duplicate = INVALID_HANDLE_VALUE;
+    if (!verified_writable_) return INVALID_HANDLE_VALUE;
+    return DuplicateHandle(GetCurrentProcess(), handle_, GetCurrentProcess(), &duplicate,
+                           access, inheritable, 0) ? duplicate : INVALID_HANDLE_VALUE;
+  }
+
+ private:
+  bool contained_ = false;
+  bool verified_writable_ = false;
+  HANDLE handle_ = nullptr;
+};
+
+const AppContainerNull app_container_null;
+
+}  // namespace
+
+HANDLE OpenDescriptorPlaceholder(bool inheritable) {
+  SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, inheritable};
   HANDLE h = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                         nullptr, OPEN_EXISTING, 0, nullptr);
+                         &attributes, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    const DWORD error = GetLastError();
+    if (error != ERROR_ACCESS_DENIED) return h;
+    h = app_container_null.NewPlaceholder(inheritable);
+    if (h == INVALID_HANDLE_VALUE) {
+      SetLastError(error);
+    }
+  }
+  return h;
+}
+
+HANDLE OpenNullDevice(DWORD access, bool inheritable) {
+  SECURITY_ATTRIBUTES attributes{sizeof(attributes), nullptr, inheritable};
+  HANDLE handle = CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              &attributes, OPEN_EXISTING, 0, nullptr);
+  if (handle != INVALID_HANDLE_VALUE || GetLastError() != ERROR_ACCESS_DENIED) return handle;
+  handle = app_container_null.NewNull(access, inheritable);
+  if (handle == INVALID_HANDLE_VALUE) SetLastError(ERROR_ACCESS_DENIED);
+  return handle;
+}
+
+int ReserveFd() {
+  HANDLE h = OpenDescriptorPlaceholder();
   if (h == INVALID_HANDLE_VALUE) return FailWithLastError();
   record_locks::DescriptorGuard descriptor_guard;
   int fd = CrtResult(_open_osfhandle(reinterpret_cast<intptr_t>(h), _O_RDWR | _O_NOINHERIT));
   if (fd < 0) CloseHandle(h);
-  else if (SetDescriptorKind(fd, DescriptorKind::kUnshareable) < 0) {
+  else if (RegisterOfd(fd, O_RDWR) < 0 ||
+           SetDescriptorKind(fd, DescriptorKind::kUnshareable) < 0) {
     int error = errno;
+    ForgetOfd(fd);
     _close(fd);
     return errno = error, -1;
   }
@@ -164,6 +265,21 @@ int RegisterSocket(const SocketFd& state) {
     }
     registered.description->native_nonblocking_datagram = datagram != 0;
   }
+  Insert(fd, registered);
+  return fd;
+}
+
+int RegisterNetlinkSocket(bool nonblocking, int sock_type) {
+  auto netlink = CreateNetlinkState(sock_type);
+  record_locks::DescriptorGuard descriptor_guard;
+  int fd = ReserveFd();
+  if (fd < 0) return -1;
+  SocketFd registered;
+  registered.socket = ws::kInvalidSocket;
+  registered.initial_nonblocking = nonblocking;
+  registered.description = std::make_shared<ws::SocketDescription>();
+  registered.description->nonblocking.store(nonblocking);
+  registered.description->netlink = std::move(netlink);
   Insert(fd, registered);
   return fd;
 }
@@ -220,6 +336,7 @@ bool NativePipeIo(int fd, void* buffer, unsigned int count, bool writing, int* r
     if (file == INVALID_HANDLE_VALUE) { *result = (errno = EBADF, -1); return true; }
     if (GetFileType(file) != FILE_TYPE_PIPE) return false;
     snapshot = gesher::CaptureDescriptor(fd);
+    if (snapshot && snapshot->kind == gesher::DescriptorKind::kUnshareable) return false;
   }
   // Validate status and transfer through one capture. Looking the fd up again
   // could select a replacement, and would duplicate every pipe query/pin.
@@ -467,6 +584,7 @@ int read(int fd, void* buf, unsigned int count) {
     Device device;
     if (gesher::LookupDevice(fd, &device)) return gesher::ReadDevice(device, buf, count);
     if (gesher::ReadEventObject(fd, buf, count, &result)) return result;
+    if (gesher::LookupNativeFence(fd)) return errno = EINVAL, -1;
     // A close/dup2 between the earlier kind probes may have replaced the fd
     // with a file or pipe. Dispatch the final capture through its own policy;
     // never fall through to a raw CRT operation on an unchecked replacement.
@@ -487,6 +605,7 @@ int write(int fd, const void* buf, unsigned int count) {
     if (flags < 0) return -1;
     if ((flags & O_PATH) != 0 || (flags & O_ACCMODE) == O_RDONLY) return errno = EBADF, -1;
     if (gesher::WriteEventObject(fd, buf, count, &result)) return result;
+    if (gesher::LookupNativeFence(fd)) return errno = EINVAL, -1;
     return NativeDescriptorIo(gesher::CaptureDescriptor(fd), const_cast<void*>(buf), count, true);
   }
   gesher::ws::Buffer buffer = {const_cast<void*>(buf), count};
@@ -503,6 +622,7 @@ int dup(int fd) {
     Device device;
     if (fd2 >= 0 && gesher::LookupDevice(fd, &device)) gesher::RegisterDevice(fd2, device);
     if (fd2 >= 0) gesher::DupEventObject(fd, fd2);
+    if (fd2 >= 0) gesher::DupNativeFence(fd, fd2);
     if (fd2 >= 0) gesher::DupBinder(fd, fd2);
     if (fd2 >= 0) {
       int error = gesher::DupOfd(fd, fd2) < 0 ? errno : 0;
@@ -565,6 +685,7 @@ static int DupTo(int fd, int fd2, bool cloexec) {
       gesher::RegisterDevice(fd2, device);
     } else if (!source_is_socket) {
       gesher::DupEventObject(fd, fd2);
+      gesher::DupNativeFence(fd, fd2);
       gesher::DupBinder(fd, fd2);
     }
     if (gesher::DupOfd(fd, fd2) < 0 && !metadata_error) metadata_error = errno;
@@ -649,10 +770,14 @@ struct FdPollScratch {
   std::vector<nfds_t> socket_index;
   std::vector<std::shared_ptr<gesher::EventFd>> eventfds;
   std::vector<nfds_t> eventfd_index;
+  std::vector<std::shared_ptr<gesher::NativeFence>> fences;
+  std::vector<nfds_t> fence_index;
   std::vector<HANDLE> handles;
 
   void Reset() {
     gesher::ClearPollScratch(handles);
+    gesher::ClearPollScratch(fence_index);
+    gesher::ClearPollScratch(fences);
     gesher::ClearPollScratch(eventfd_index);
     gesher::ClearPollScratch(eventfds);
     gesher::ClearPollScratch(socket_index);
@@ -772,13 +897,19 @@ static int PollFdsImpl(pollfd* fds, nfds_t nfds, int timeout, HANDLE interrupt, 
   // Held so that their events stay open while waited on.
   auto& eventfds = scratch.eventfds;
   auto& eventfd_index = scratch.eventfd_index;
+  auto& fences = scratch.fences;
+  auto& fence_index = scratch.fence_index;
   bool waiting_files = false;  // a pipe that may become readable
   for (nfds_t i = 0; i < nfds; ++i) {
     pollfd* p = &fds[i];
     p->revents = 0;
     if (p->fd < 0) continue;  // ignored, as on Linux
     SocketFd state;
-    if (std::shared_ptr<EventFd> e = LookupEventFd(p->fd)) {
+    if (auto fence = LookupNativeFence(p->fd)) {
+      p->revents = PollNativeFence(fence, p->events, nullptr);
+      fences.push_back(std::move(fence));
+      fence_index.push_back(i);
+    } else if (std::shared_ptr<EventFd> e = LookupEventFd(p->fd)) {
       p->revents = PollEventFd(*e, p->events, nullptr);
       eventfds.push_back(std::move(e));
       eventfd_index.push_back(i);
@@ -816,7 +947,7 @@ static int PollFdsImpl(pollfd* fds, nfds_t nfds, int timeout, HANDLE interrupt, 
   // the registration woke nobody, so the first round only looks.
   std::optional<WaiterRegistration> registration;
   if (ready == 0 && timeout != 0 &&
-      (interrupt != nullptr || waiting_files || (!sockets.empty() && !eventfds.empty()))) {
+      (interrupt != nullptr || waiting_files || !fences.empty() || (!sockets.empty() && !eventfds.empty()))) {
     registration.emplace(!sockets.empty());
   }
   PollWaiter* waiter = registration ? registration->get() : nullptr;
@@ -865,12 +996,28 @@ static int PollFdsImpl(pollfd* fds, nfds_t nfds, int timeout, HANDLE interrupt, 
       }
     } else if (wait_ms != 0) {
       handles.clear();
+      auto append_handle = [&](HANDLE handle) {
+        // Aliases of one fence/eventfd share an event. Windows forbids the
+        // same HANDLE twice in one WaitForMultipleObjects call, while POSIX
+        // poll must still report readiness for every requested fd slot.
+        // Once overflow is certain, the bounded fallback below needs no more
+        // handles. Keep duplicate scans bounded for very large poll sets.
+        if (handles.size() > MAXIMUM_WAIT_OBJECTS) return;
+        if (handle && std::find(handles.begin(), handles.end(), handle) == handles.end()) handles.push_back(handle);
+      };
+      for (size_t k = 0; k < fences.size(); ++k) {
+        pollfd* p = &fds[fence_index[k]];
+        HANDLE wake = nullptr;
+        p->revents = LookupNativeFence(p->fd) == fences[k] ? PollNativeFence(fences[k], p->events, &wake) : POLLNVAL;
+        if (p->revents != 0) wait_ms = 0;
+        append_handle(wake);
+      }
       for (size_t k = 0; k < eventfds.size(); ++k) {
         pollfd* p = &fds[eventfd_index[k]];
         HANDLE wake = nullptr;
         p->revents = PollEventFd(*eventfds[k], p->events, &wake);
         if (p->revents != 0) wait_ms = 0;  // ready since the last look
-        if (wake != nullptr) handles.push_back(wake);
+        append_handle(wake);
       }
       if (waiter != nullptr) handles.push_back(waiter->event);
       if (interrupt != nullptr) handles.push_back(interrupt);  // last, as below
@@ -893,6 +1040,10 @@ static int PollFdsImpl(pollfd* fds, nfds_t nfds, int timeout, HANDLE interrupt, 
       }
     }
 
+    for (size_t k = 0; k < fences.size(); ++k) {
+      pollfd* p = &fds[fence_index[k]];
+      p->revents = LookupNativeFence(p->fd) == fences[k] ? PollNativeFence(fences[k], p->events, nullptr) : POLLNVAL;
+    }
     for (size_t k = 0; k < eventfds.size(); ++k) {
       pollfd* p = &fds[eventfd_index[k]];
       p->revents = PollEventFd(*eventfds[k], p->events, nullptr);
@@ -908,7 +1059,7 @@ static int PollFdsImpl(pollfd* fds, nfds_t nfds, int timeout, HANDLE interrupt, 
       for (nfds_t i = 0; i < nfds; ++i) {
         pollfd* p = &fds[i];
         SocketFd state;
-        if (p->fd < 0 || p->revents != 0 || LookupSocket(p->fd, &state) || LookupEventFd(p->fd)) {
+        if (p->fd < 0 || p->revents != 0 || LookupSocket(p->fd, &state) || LookupEventFd(p->fd) || LookupNativeFence(p->fd)) {
           continue;
         }
         int result = PollFile(p);
@@ -955,3 +1106,13 @@ extern "C" int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* tim
   }
   return poll(fds, nfds, ms);
 }
+
+// The fork set (gesher/fork.h); absent where a host test compiles this file alone.
+#if __has_include(<gesher/fork.h>)
+#include <gesher/fork.h>
+#endif
+#ifdef GESHER_FORK_LOCK
+// fork (gesher/fork.h): the socket table and descriptor waiters.
+GESHER_FORK_LOCK(gesher::kForkOrderDescriptors, std::mutex, gesher::table_mutex);
+GESHER_FORK_LOCK(gesher::kForkOrderLeaf, std::mutex, waiters_mutex);
+#endif

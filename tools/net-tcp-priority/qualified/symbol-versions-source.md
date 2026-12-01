@@ -1,3 +1,10 @@
+> **הערה של מיתר (1.12.2026):** המעבר הזה הופק מחדש לעץ המשולב של #103 מעל ענף הרענון. נקודת ההתחלה היא עכשיו
+> `38476863146a15dadc12960028d261dd516c1c1a` (ענף `topic/refresh-wave6`, והיא כבר כוללת את נרמול memmem ואת שאר השכבות), ו-`feature_head`
+> הוא ראש ה-PR המקורי, `45355d519e08603b10d52cd246c3c8d0e4198dd8`. השכבה הזאת מתהפכת **לפני** נרמול memmem. נוסף לה קובץ נפרד,
+> `symbol-versions-cmake.patch`, כי `CMakeLists.txt` נעוץ בשכבת ה-netlink, והיא ישנה יותר. הטקסט האנגלי שמתחת נכתב
+> על ידי palmoni5 לגרסה המקורית (בסיס `751d82310`, וראש `bcb3d1278`), והמזהים והגיבובים שבו אינם עדכניים:
+> המזהים המחייבים הם אלה שב-`symbol-versions-source.json`.
+
 # Versioned libdl source transition
 
 PR103 integrates its symbol-version head

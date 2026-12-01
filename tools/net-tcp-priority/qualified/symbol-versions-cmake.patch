@@ -1,0 +1,14 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7432eafaf..79837fa62 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -271,0 +272,9 @@ target_link_libraries(elf_load_transaction_failure_test PRIVATE gesher_elf_trans
++# Original version-script DSOs cover public lookup and relocation matching; the
++# companion driver calls the actual three-argument libdl shim entry points.
++add_executable(elf_versions_test tests/native/elf_versions_test.cc)
++target_compile_options(elf_versions_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(elf_versions_test PRIVATE gesher_elf)
++add_executable(elf_dlvsym_test tests/native/elf_dlvsym_test.cc)
++target_compile_options(elf_dlvsym_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(elf_dlvsym_test PRIVATE gesher_bionic)
++

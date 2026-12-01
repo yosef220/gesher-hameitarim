@@ -29,7 +29,9 @@ def main():
     template = template.replace("@LOOKUP_VERSION_DECLARATION@",
                                 declarations[0][:-2] + ";" if declarations else "")
     for placeholder, start, end in [
-        ("@CLOSE_IMPLEMENTATION@", "void Close(Library* library) {", "bool SetupThreadTls()"),
+        ("@LOADER_MUTEX_IMPLEMENTATION@", "class LoaderMutex {", "LoaderMutex g_mutex;"),
+        ("@CLOSE_IMPLEMENTATION@", "void Close(Library* library) {",
+         "namespace {\n\n// Takes `library` out of every list"),
         ("@LOOKUP_GLOBAL_LOCKED_IMPLEMENTATION@", "void* LookupGlobalLocked(const char* name,",
          "struct ResolvedSymbol {"),
         ("@LOOKUP_GLOBAL_IMPLEMENTATION@", "void* LookupGlobal(const char* name) {",
