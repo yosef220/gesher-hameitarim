@@ -489,6 +489,8 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
         boolean deferredHistory;
         boolean historyEntry;
         boolean launchScheduled;
+        /** The current launch transaction was accepted, without waiting for onResume. */
+        boolean launchDispatched;
         boolean launchingPaused;
         /**
          * The configuration it was launched or relaunched with, or told of last: its
@@ -873,7 +875,13 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
             }
             for (ActivityRecord activity : app.activities) {
                 if (activity.finishing || mHiddenTasks.contains(activity.taskId)) continue;
-                if (activity.state == State.RESUMED || activity.state == State.RESUMING) {
+                boolean visibleLaunch = activity.state == State.LAUNCHING
+                        && activity.launchDispatched && !activity.launchingPaused
+                        && activity.nativeUiCount == 0 && activity.chooserCoverCount == 0
+                        && activity.waitingFor == null && topOf(activity.taskId) == activity
+                        && activityEnabled(activity);
+                if (activity.state == State.RESUMED || activity.state == State.RESUMING
+                        || visibleLaunch) {
                     state = android.app.AppOpsManager.UID_STATE_TOP;
                     capabilities = android.app.ActivityManager.PROCESS_CAPABILITY_FOREGROUND_LOCATION
                             | android.app.ActivityManager.PROCESS_CAPABILITY_FOREGROUND_CAMERA
@@ -3968,12 +3976,17 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
 
     /** Capture current installed code, so a later name lookup cannot adopt a replacement. */
     synchronized ApkPackage authenticatedPackageCodeForPid(int pid, int uid) {
+        ProcessRecord app = authenticatedProcessForPid(pid, uid);
+        return app == null ? null : app.packageCode;
+    }
+
+    synchronized ProcessRecord authenticatedProcessForPid(int pid, int uid) {
         // A scheduled exit does not end the identity of an attached, live process.
         ProcessRecord app = attachedProcessByPid(pid);
         ApkPackage code = app == null || app.dead ? null : app.packageCode;
         return code != null && app.uid == uid && code.uid() == uid
                 && code.packageName.equals(app.packageName) && mPm.get(code.packageName) == code
-                && !mPm.isRemovalPending(code.packageName) ? code : null;
+                && !mPm.isRemovalPending(code.packageName) ? app : null;
     }
 
     /** Windows process generation of the admitted Binder caller. */
@@ -4272,7 +4285,10 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
      */
     private void updateIdle() {
         noteShortcutForeground(null, 0);
-        if (mAm != null) mPm.appOps().requestUidStateRefresh();
+        if (mAm != null) {
+            mAm.sensorAccess().activityStatesChanged(appOpsUidStates());
+            mPm.appOps().requestUidStateRefresh();
+        }
         if (hasActivityLocked() || !mIntentChoosers.isEmpty() || !mAccountChoosers.isEmpty()
                 || !mExactAlarmSettingsSessions.isEmpty() || !mDocumentPickers.isEmpty()
                 || !mNativeUiActivities.isEmpty()) {
@@ -5134,6 +5150,7 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
                     r.app = null;
                     r.launchGeneration = null;
                     r.launchScheduled = false;
+                    r.launchDispatched = false;
                     r.state = State.STOPPED;
                     r.idle = false;
                     r.drawn = false;
@@ -5394,6 +5411,7 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
             finishDisabledActivity(r); return;
         }
         boolean current;
+        ProcessRecord launchProcess;
         synchronized (this) {
             if (r.state != State.INITIALIZING || r.launchScheduled || r.finishing || r.deferredHistory
                     || r.waitingFor != null || r.app == null || !r.app.ready || r.nativeUiCount > 0) return;
@@ -5405,7 +5423,11 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
             }
             current = mActivities.contains(r) && r.state != State.DESTROYED && activityCodeCurrent(r)
                     && (r.sourceLifetime == null || r.sourceLifetime.getAsBoolean());
-            if (current) r.launchScheduled = true;
+            launchProcess = r.app;
+            if (current) {
+                r.launchScheduled = true;
+                r.launchDispatched = false;
+            }
         }
         if (!current) {
             mExitStatus.unavailable(r.launchGeneration); r.finishing = true; remove(r); return;
@@ -5468,8 +5490,17 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
             setState(r, State.LAUNCHING);
             if (r.app != null && shortcutProcessCurrent(r.app)) r.app.shortcutHasShownUi = true;
         }
-        schedule(r, t, andResume ? "LaunchActivityItem, ResumeActivityItem"
+        boolean dispatched = schedule(r, t, andResume ? "LaunchActivityItem, ResumeActivityItem"
                 : "LaunchActivityItem, PauseActivityItem");
+        synchronized (this) {
+            // AOSP scores the selected launch after enqueueing its transaction;
+            // onResume's client acknowledgement is not the foreground boundary.
+            // Recompute from current ownership/visibility after the IPC: a failed
+            // or superseded dispatch must not revive an earlier launch's grant.
+            if (dispatched && r.app == launchProcess && r.state == State.LAUNCHING
+                    && !r.finishing && mActivities.contains(r)) r.launchDispatched = true;
+            updateIdle();
+        }
     }
 
     /** The ActivityWindowInfo of an activity in a task of {@code task} bounds (null: display). */
@@ -5746,7 +5777,10 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
      */
     private void updateTopResumed() {
         noteShortcutForeground(null, 0);
-        if (mAm != null) mPm.appOps().requestUidStateRefresh();
+        if (mAm != null) {
+            mAm.sensorAccess().activityStatesChanged(appOpsUidStates());
+            mPm.appOps().requestUidStateRefresh();
+        }
         ActivityRecord lose = null;
         ActivityRecord gain = null;
         int displayRotation;
@@ -5847,6 +5881,8 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
      */
     private void resume(ActivityRecord r) {
         if (!activityEnabled(r)) { finishDisabledActivity(r); return; }
+        State previous;
+        ProcessRecord resumeProcess;
         synchronized (this) {
             if (!mActivities.contains(r) || r.finishing || r.app == null || !r.app.ready
                     || r.nativeUiCount > 0
@@ -5857,6 +5893,8 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
                     || mHiddenTasks.contains(r.taskId) || topOf(r.taskId) != r
                     || (r.state != State.PAUSED && r.state != State.STARTED
                         && r.state != State.STOPPING && r.state != State.STOPPED)) return;
+            previous = r.state;
+            resumeProcess = r.app;
             r.state = State.RESUMING;
             r.stopWhenIdle = false;
             r.idle = false;
@@ -5874,9 +5912,14 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
         }
         t.addTransactionItem(new ResumeActivityItem(r.token, false /* isForward */,
                 false /* shouldSendCompatFakeFocus */));
-        schedule(r, t, (config != null ? config + ", " : "")
+        boolean dispatched = schedule(r, t, (config != null ? config + ", " : "")
                 + (results != null && !relaunch ? "ActivityResultItem, " : "")
                 + "ResumeActivityItem");
+        synchronized (this) {
+            if (!dispatched && r.app == resumeProcess && r.state == State.RESUMING)
+                r.state = previous;
+            updateIdle();
+        }
     }
 
     /** ActivityRecord.deliverNewIntentLocked: onNewIntent, around a pause if resumed. */
@@ -6356,13 +6399,16 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
         schedule(r, t, "DestroyActivityItem");
     }
 
-    private void schedule(ActivityRecord r, ClientTransaction t, String what) {
-        if (r.app == null || r.app.thread == null) return;
-        SystemServer.log("scheduleTransaction " + what + " to " + r.name() + " in " + r.app);
+    private boolean schedule(ActivityRecord r, ClientTransaction t, String what) {
+        ProcessRecord app = r.app;
+        if (app == null || app.thread == null) return false;
+        SystemServer.log("scheduleTransaction " + what + " to " + r.name() + " in " + app);
         try {
-            r.app.thread.scheduleTransaction(t);
+            app.thread.scheduleTransaction(t);
+            return true;
         } catch (RemoteException e) {
-            SystemServer.log("scheduleTransaction to " + r.app + " failed: " + e);
+            SystemServer.log("scheduleTransaction to " + app + " failed: " + e);
+            return false;
         }
     }
 
@@ -7043,7 +7089,9 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
             if (r.state == State.STOPPING) {
                 if (r.app != null && !r.app.dead) recordUsage(r, ActivityUsageHistory.State.STOPPED);
                 r.state = State.STOPPED;
-                noteShortcutForeground(null, 0);
+                // updateIdle() begins with noteShortcutForeground(null, 0), and also
+                // publishes the sensor policy for the activity that just stopped.
+                updateIdle();
             }
             destroy = r.finishing;
             notifyAll();

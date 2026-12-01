@@ -262,7 +262,14 @@ public final class SyncManagerContractTest {
             ToIntBiFunction<StatusBarNotification, Boolean> toast = (value, update) -> 0;
             notifications = make(notificationType, new Class<?>[]{pmType, amType, ToIntBiFunction.class}, pm, am, toast);
             services = make(type("ActiveServices"), new Class<?>[]{atmType, pmType, notificationType}, atm, pm, notifications);
-            set(am, "mServices", services); invoke(atm, "setActivityManager", new Class<?>[]{amType}, am);
+            set(am, "mServices", services);
+            // Mirror AMS ownership before attaching it to ATM: lifecycle transitions
+            // publish activity state to the real sensor policy (ATM.updateIdle).
+            Class<?> sensorType = type("SensorAccessService");
+            Object sensors = make(sensorType, new Class<?>[]{pmType, atmType}, pm, atm);
+            set(am, "mSensorAccess", sensors);
+            invoke(services, "setSensorAccess", new Class<?>[]{sensorType}, sensors);
+            invoke(atm, "setActivityManager", new Class<?>[]{amType}, am);
             Class<?> processType = type("ActivityTaskManagerService$ProcessRecord");
             Object process = make(processType, new Class<?>[]{atmType, int.class, IApplicationThread.class}, atm, PID, thread);
             set(process, "uid", UID); set(process, "packageName", PACKAGE); set(process, "processName", PACKAGE); set(process, "ready", true);
@@ -317,6 +324,7 @@ public final class SyncManagerContractTest {
             field(type("NotificationManagerService"), "sLast").set(null, previousNotifications);
             ((ExecutorService) get(services, "mRestarts")).shutdownNow();
             ((ExecutorService) get(pm, "mPackageEventExecutor")).shutdownNow();
+            ((ExecutorService) get(get(am, "mSensorAccess"), "notifications")).shutdownNow();
         }
     }
 

@@ -130,6 +130,7 @@ public final class Services {
         ClipboardService clipboard = new ClipboardService(atm, pm);
         Created created = new Created(pm, atm, am, clipboard, services);
         sLast = created;
+        services.put(com.gesher.sensors.NativeSensorAccess.SERVICE, am.sensorAccess());
         if (SystemServer.isProtectedDevice()) {
             ProtectedCameraPolicy camera = new ProtectedCameraPolicy(pm);
             if (!Zygote.nativeAttachCapturePermissionPolicy((uid, kind, high, low, session, tag) ->
