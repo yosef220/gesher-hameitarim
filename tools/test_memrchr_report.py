@@ -9,10 +9,13 @@ import json
 import math
 from pathlib import Path
 import statistics
+import subprocess
 import tarfile
 import test_memrchr_contracts as contracts
 
 ROOT = Path(__file__).resolve().parents[1]
+# הקומיט של #413 שממנו נמדד הדוח. הוא נשאר בהיסטוריה של topic/pr-413 (ושל product אחרי המיזוג).
+MEASURED_SOURCE_COMMIT = "7e205878cec54dbbd52bbac8a90b22e190798a5e"
 checks = 0
 
 def check(condition: bool, message: str) -> None:
@@ -63,7 +66,13 @@ def campaign(raw: dict, summary: dict) -> None:
 
 def main() -> None:
     report = json.loads((ROOT / "docs/research/memrchr-word-search-2026-11-23.json").read_text())
-    source = (ROOT / contracts.SOURCE).read_bytes()
+    current = (ROOT / contracts.SOURCE).read_bytes()
+    # הדוח ההיסטורי נמדד על posix_bionic.cc של ה-PR כמות שהוא. בעץ המשולב הקובץ כולל גם שינויים אחרים (תיקון ה-FIFO של #256,
+    # ושכבות מאוחרות יותר), ולכן הגיבוב של כל הקובץ כבר לא שווה לגיבוב ברשומה. הבדיקה משחזרת את הקובץ הנמדד מהקומיט שלו,
+    # מוכיחה שהדוח אכן נמדד עליו, ושהרכיב שנמדד (Memrchr) לא השתנה בקובץ הנוכחי.
+    source = subprocess.check_output(["git", "show", MEASURED_SOURCE_COMMIT + ":" + contracts.SOURCE], cwd=ROOT)
+    check(contracts.production(current.decode()) == contracts.production(source.decode()),
+          "measured Memrchr component unchanged by later changes to the file")
     check(sha(source) == report["production_source_sha256"], "reviewed production source")
     archive = report["evidence_archive"]
     packed = base64.b64decode(archive["data"], validate=True)
