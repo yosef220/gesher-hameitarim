@@ -1,0 +1,455 @@
+diff --git a/compat/bionic/process_bionic.cc b/compat/bionic/process_bionic.cc
+index 576e95da8..6f61247a5 100644
+--- a/compat/bionic/process_bionic.cc
++++ b/compat/bionic/process_bionic.cc
+@@ -13,7 +13,10 @@
+ // their peers; there are no application-specific process or pipe exceptions.
+ //
+ // wait()/waitpid()/wait4() collect actual spawned children and report Linux
+-// status words. A child's exit raises SIGCHLD.
++// status words. A child's exit raises SIGCHLD. A child that is collected adds
++// the CPU time it really used to this process's reaped-children totals (wait4's
++// rusage, getrusage(RUSAGE_CHILDREN), times), through the executable's ledger
++// that libcore's Java children share (docs/child-cpu-accounting.md).
+ //
+ // exec_spawn.h finds the program and decides how it runs (an ELF executable in
+ // gesher-exec, a PE as itself, sh/scripts/tools in the launcher).
+@@ -36,14 +39,17 @@
+ #include <unistd.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstdio>
+ #include <cstring>
+ #include <map>
+ #include <mutex>
++#include <new>
+ #include <string>
+ #include <vector>
+ 
+ #include "exec_spawn.h"
++#include "resource_usage.h"
+ #include "spawn_actions.h"
+ #include "system_cacerts.h"
+ 
+@@ -63,6 +69,20 @@ constexpr int kCldKilled = 2;  // ... for a child a signal ended
+ 
+ // --- the shim's children -------------------------------------------------------
+ 
++// The context of one child's thread-pool wait. It carries the child's
++// generation, so that a callback that runs after its child was reaped and the
++// pid reused by another child cannot mark the replacement as exited. The child
++// record owns one reference and the pending callback the other: a SIGCHLD
++// handler may reap from inside that very callback, so nothing may wait for it.
++struct ChildWatch {
++  int pid;
++  uint64_t generation;
++  std::atomic<unsigned> references{2};
++};
++void ReleaseWatch(ChildWatch* watch) {
++  if (watch != nullptr && watch->references.fetch_sub(1, std::memory_order_acq_rel) == 1) delete watch;
++}
++
+ struct Child {
+   HANDLE process = nullptr;
+   bool exited = false;
+@@ -74,10 +94,16 @@ struct Child {
+   // exit signal is not SIGCHLD is a "clone" child for wait's __WCLONE/__WALL.
+   int exit_signal = kSigchld;
+   bool forked = false;  // a fork's child: its exit code encodes a signal death distinctly
++  // This child's record in the reaped-children CPU ledger (0: none; its CPU is
++  // then never added and the totals are marked unavailable).
++  child_usage::Token usage_token = 0;
++  uint64_t generation = 0;  // told apart from a later child of the same pid
++  ChildWatch* callback = nullptr;  // the thread-pool wait's context, once registered
+ };
+ 
+ std::mutex g_children_mutex;
+ std::map<int, Child> g_children;  // pid -> child
++uint64_t g_child_generation = 0;  // under g_children_mutex
+ 
+ // Under g_children_mutex: records the exit of a child whose process ended.
+ // Returns the signal to send for it (0 if none or already sent).
+@@ -106,19 +132,24 @@ void SendExitSignal(int pid, int sig, int status) {
+                         killed ? (status & 0x7f) : ((status >> 8) & 0xff), false);
+ }
+ 
+-// Under g_children_mutex: forgets a child that has been reaped.
++// Under g_children_mutex: forgets a child that has been reaped. A child nobody
++// waited for (SIGCHLD ignored: Linux reaps it at once) adds no CPU to the
++// reaped-children totals, so its ledger record is dropped, not collected.
+ void ReleaseChildLocked(int pid, Child& child) {
+   if (child.wait != nullptr) UnregisterWaitEx(child.wait, nullptr);
+   if (child.process != nullptr) CloseHandle(child.process);
+   if (child.forked) gesher::ForgetChildMailbox(static_cast<DWORD>(pid));
++  if (child.usage_token != 0) child_usage::Forget(child.usage_token);
++  ReleaseWatch(child.callback);
+ }
+ 
+-void ChildExited(int pid) {
++void ChildExited(int pid, uint64_t generation) {
+   int sig = 0, status = 0;
+   {
+     std::lock_guard<std::mutex> lock(g_children_mutex);
+     auto it = g_children.find(pid);
+-    if (it == g_children.end()) return;
++    // Not the child this wait was made for: it was reaped, and its pid reused.
++    if (it == g_children.end() || it->second.generation != generation) return;
+     sig = RecordExitLocked(it->second);
+     status = it->second.status;
+     // SIGCHLD ignored or SA_NOCLDWAIT: Linux reaps the child at once (no
+@@ -132,13 +163,16 @@ void ChildExited(int pid) {
+ }
+ 
+ void CALLBACK OnChildExit(void* param, BOOLEAN) {
+-  ChildExited(static_cast<int>(reinterpret_cast<intptr_t>(param)));
++  auto* watch = static_cast<ChildWatch*>(param);
++  ChildExited(watch->pid, watch->generation);
++  ReleaseWatch(watch);
+ }
+ 
+ // A forked child has no thread pool (gesher/fork.h): a thread of its own
+ // waits for each of its children, on a handle of its own.
+ struct Watch {
+   int pid;
++  uint64_t generation;
+   HANDLE process;
+ };
+ DWORD WINAPI WatchChild(void* raw) {
+@@ -147,28 +181,45 @@ DWORD WINAPI WatchChild(void* raw) {
+   WaitForSingleObject(watch.process, INFINITE);
+   std::lock_guard<std::mutex> helper(gesher::ForkHelperLock());  // not while a fork clones
+   CloseHandle(watch.process);
+-  ChildExited(watch.pid);
++  ChildExited(watch.pid, watch.generation);
+   return 0;
+ }
+ 
+ void Track(int pid, HANDLE process, int exit_signal = kSigchld, bool forked = false) {
++  // Registered in the CPU ledger before anyone can wait for the child (outside
++  // g_children_mutex: the ledger has its own lock, always taken after this one).
++  // A child that cannot be registered is neither killed nor refused: it already
++  // runs, and it is waited for as usual. Its CPU can never be added, so the
++  // totals are marked unavailable instead of silently leaving it out.
++  child_usage::Token token = 0;
++  if (DWORD error = child_usage::Register(process, &token)) {
++    child_usage::MarkUnavailable(error);
++    token = 0;
++  }
+   std::lock_guard<std::mutex> lock(g_children_mutex);
+   Child& c = g_children[pid];
+   c = Child{};
+   c.process = process;
+   c.exit_signal = exit_signal;
+   c.forked = forked;
++  c.usage_token = token;
++  c.generation = ++g_child_generation;
+   if (!gesher::InForkedChild()) {
+-    RegisterWaitForSingleObject(&c.wait, process, OnChildExit,
+-                                reinterpret_cast<void*>(static_cast<intptr_t>(pid)), INFINITE,
+-                                WT_EXECUTEONLYONCE);
++    auto* watch = new (std::nothrow) ChildWatch{pid, c.generation};
++    if (watch != nullptr &&
++        RegisterWaitForSingleObject(&c.wait, process, OnChildExit, watch, INFINITE, WT_EXECUTEONLYONCE)) {
++      c.callback = watch;
++    } else {
++      delete watch;  // no callback was queued: wait still sees the exit, only its signal is not sent
++      c.wait = nullptr;
++    }
+     return;
+   }
+   HANDLE own = nullptr;
+   if (!DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &own, SYNCHRONIZE, FALSE, 0)) {
+     return;  // wait still sees its exit; only its exit signal is not sent
+   }
+-  auto* watch = new (std::nothrow) Watch{pid, own};
++  auto* watch = new (std::nothrow) Watch{pid, c.generation, own};
+   if (watch == nullptr || !gesher::StartHelperThread(WatchChild, watch, 64 * 1024)) {
+     delete watch;
+     CloseHandle(own);
+@@ -403,34 +454,35 @@ constexpr int kWALL = 0x40000000;
+ constexpr int kWCLONE = static_cast<int>(0x80000000u);
+ constexpr int kWaitOptions = kWNOHANG | kWUNTRACED | kWCONTINUED | kWNOTHREAD | kWALL | kWCLONE;
+ 
+-// bionic's LP64 struct rusage (the same on x86-64 and arm64).
+-struct BionicRusage {
+-  int64_t utime_sec, utime_usec, stime_sec, stime_usec;
+-  int64_t maxrss, ixrss, idrss, isrss, minflt, majflt, nswap, inblock, oublock, msgsnd, msgrcv,
+-      nsignals, nvcsw, nivcsw;
+-};
+-static_assert(sizeof(BionicRusage) == 144);
+-
+-void FillRusage(HANDLE process, BionicRusage* usage) {
+-  std::memset(usage, 0, sizeof(*usage));
+-  FILETIME created, exited, kernel, user;
+-  if (GetProcessTimes(process, &created, &exited, &kernel, &user)) {
+-    auto split = [](FILETIME ft, int64_t* sec, int64_t* usec) {
+-      const uint64_t t = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+-      *sec = static_cast<int64_t>(t / 10'000'000);
+-      *usec = static_cast<int64_t>((t % 10'000'000) / 10);
+-    };
+-    split(user, &usage->utime_sec, &usage->utime_usec);
+-    split(kernel, &usage->stime_sec, &usage->stime_usec);
+-  }
++// A reaped child's rusage (bionic's LP64 struct rusage, the same on x86-64 and
++// arm64; resource_usage.h): the CPU time that was measured for it (`cpu`, from
++// the ledger or SampleChild), and the memory counters Windows keeps for the
++// process. The other fields stay zero, as they do for the process itself.
++void FillRusage(HANDLE process, const child_usage::Cpu& cpu, LinuxRusage* usage) {
++  ChildRusage(cpu, usage);
+   PROCESS_MEMORY_COUNTERS counters = {};
+   counters.cb = sizeof(counters);
+   if (K32GetProcessMemoryInfo(process, &counters, sizeof(counters))) {
+-    usage->maxrss = static_cast<int64_t>(counters.PeakWorkingSetSize / 1024);
+-    usage->minflt = counters.PageFaultCount;
++    usage->ru_maxrss = static_cast<int64_t>(counters.PeakWorkingSetSize / 1024);
++    usage->ru_minflt = counters.PageFaultCount;
+   }
+ }
+ 
++// The CPU a child used, read from the process handle this shim still holds, for
++// a child the ledger has no record of. A Win32 error when it cannot be read.
++DWORD SampleChild(HANDLE process, child_usage::Cpu* cpu) {
++  FILETIME created, exited, kernel, user;
++  if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) {
++    const DWORD error = GetLastError();
++    return error ? error : ERROR_INVALID_HANDLE;
++  }
++  auto ticks = [](FILETIME ft) {
++    return (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
++  };
++  *cpu = {ticks(user), ticks(kernel)};
++  return ERROR_SUCCESS;
++}
++
+ // Whether wait with `options` takes this child (Linux's eligible_child): a
+ // child whose exit signal is not SIGCHLD only with __WCLONE, the others only
+ // without it, and every child with __WALL.
+@@ -446,7 +498,7 @@ bool IsChild(int pid) {
+ 
+ // The children of this process are its spawned and forked ones; process
+ // groups are not modelled (0 and < -1 take any child, as -1).
+-int CollectOne(int pid, int* status, int options, BionicRusage* usage = nullptr) {
++int CollectOne(int pid, int* status, int options, LinuxRusage* usage = nullptr) {
+   if ((options & ~kWaitOptions) != 0) return errno = EINVAL, -1;
+   unsigned waited_slices = 0;
+   bool interrupted = false;  // a handler without SA_RESTART ran during the wait
+@@ -456,6 +508,8 @@ int CollectOne(int pid, int* status, int options, BionicRusage* usage = nullptr)
+     bool traced = false;
+     if (int got = PtraceWaitPoll(pid, options, status, &traced, &IsChild); got != 0) return got;
+     int sig = 0, got = 0, word = 0;
++    LinuxRusage reaped_usage{};          // the reaped child's rusage, published after the lock
++    DWORD usage_error = ERROR_SUCCESS;   // why its CPU could not be measured
+     std::vector<HANDLE> running;  // duplicates: another thread may reap meanwhile
+     {
+       std::lock_guard<std::mutex> lock(g_children_mutex);
+@@ -491,7 +545,26 @@ int CollectOne(int pid, int* status, int options, BionicRusage* usage = nullptr)
+         found = true;
+         got = it->first;
+         word = child.status;
+-        if (usage != nullptr) FillRusage(child.process, usage);
++        // This is the one place a child is waited for: its CPU is taken now, once,
++        // while its handles are open. The ledger samples it under its own lock and
++        // adds it to the reaped-children totals in the same step. It never blocks
++        // the wait or changes its status: a record that cannot be collected is
++        // retired and the totals become unavailable (never a partial number).
++        child_usage::Cpu cpu{};
++        bool measured = false;
++        if (child.usage_token != 0) {
++          bool consumed = false;
++          usage_error = child_usage::Collect(child.usage_token, &cpu, &consumed);
++          if (!consumed) child_usage::AbandonReaped(child.usage_token);
++          child.usage_token = 0;  // retired either way: ReleaseChildLocked must not forget it again
++          measured = consumed && usage_error == ERROR_SUCCESS;
++        } else if (usage != nullptr) {
++          // Never registered (the totals are already unavailable): wait4 can still
++          // report what Windows measured for this very child.
++          usage_error = SampleChild(child.process, &cpu);
++          measured = usage_error == ERROR_SUCCESS;
++        }
++        if (usage != nullptr && measured) FillRusage(child.process, cpu, &reaped_usage);
+         ReleaseChildLocked(it->first, child);
+         g_children.erase(it);
+         break;
+@@ -503,12 +576,26 @@ int CollectOne(int pid, int* status, int options, BionicRusage* usage = nullptr)
+     }
+     if (got != 0) {
+       for (HANDLE h : running) CloseHandle(h);
+-      if (status != nullptr) *status = word;
++      // Like wait4's copy to the caller's memory: an output that cannot be
++      // written (or a CPU time that was not measured) fails the call, but never
++      // resurrects the child, which is already reaped, or undoes its accounting.
++      // Nothing is invented for usage: it is left as the caller had it.
++      int output_error = 0;
++      if (status != nullptr) {
++        if (child_usage::Writable(status, sizeof(*status))) *status = word;
++        else output_error = EFAULT;
++      }
++      if (usage != nullptr && output_error == 0) {
++        if (usage_error != ERROR_SUCCESS) output_error = child_usage::LinuxError(usage_error);
++        else if (child_usage::Writable(usage, sizeof(*usage))) *usage = reaped_usage;
++        else output_error = EFAULT;
++      }
+       SendExitSignal(got, sig, word);
+       // A child's exit signal its watcher had not sent yet is handled here,
+       // as Linux runs it on the wait's return: left pending, it would
+       // interrupt this thread's next wait (for another child) with EINTR.
+       DeliverPendingSignals();
++      if (output_error != 0) return errno = output_error, -1;
+       return got;
+     }
+     if ((options & kWNOHANG) != 0) {
+@@ -545,7 +632,7 @@ int CollectOne(int pid, int* status, int options, BionicRusage* usage = nullptr)
+ int BIONIC_SYSV Waitpid(int pid, int* status, int options) { return CollectOne(pid, status, options); }
+ int BIONIC_SYSV Wait(int* status) { return CollectOne(-1, status, 0); }
+ int BIONIC_SYSV Wait4(int pid, int* status, int options, void* rusage) {
+-  return CollectOne(pid, status, options, static_cast<BionicRusage*>(rusage));
++  return CollectOne(pid, status, options, static_cast<LinuxRusage*>(rusage));
+ }
+ 
+ // --- system / popen ------------------------------------------------------------
+@@ -939,9 +1026,16 @@ constexpr DWORD kChildReadyMs = 15000;
+ void ForkChildProcessState() {
+   for (auto& kv : g_children) {
+     if (kv.second.process != nullptr) CloseHandle(kv.second.process);
++    // The record's share of its wait context. A callback of the parent's thread
++    // pool never runs here (the child has none); if one did, it would free it.
++    ReleaseWatch(kv.second.callback);
+   }
+   g_children.clear();
+   g_popen.clear();
++  // Nor does it have the CPU of the parent's reaped children: as a Linux child
++  // does, it starts with no records and zero totals, and gives back the handles
++  // the parent's records kept (the ledger's lock is in the fork set, held here).
++  child_usage::ResetForkedChild();
+ }
+ 
+ // Returns the child's pid in the parent, 0 in the child, -1 with errno set.
+diff --git a/compat/libcore/process.cc b/compat/libcore/process.cc
+index e2968332d..b7e11b1a4 100644
+--- a/compat/libcore/process.cc
++++ b/compat/libcore/process.cc
+@@ -31,8 +31,10 @@
+ 
+ #include <jni.h>
+ #include <nativehelper/JNIHelp.h>
++#include <gesher/child_usage.h>
+ 
+ #include <map>
++#include <memory>
+ #include <mutex>
+ #include <string>
+ #include <string_view>
+@@ -56,7 +58,13 @@ constexpr int kSigkill = 9;
+ constexpr DWORD kPipeBuffer = 256 * 1024;
+ 
+ std::mutex g_mutex;
+-std::map<jint, HANDLE> g_children;  // pid -> process handle, until waited for
++struct ChildProcess {
++  HANDLE process;
++  gesher::child_usage::Token usage_token;
++  ChildProcess(HANDLE handle, gesher::child_usage::Token token) : process(handle), usage_token(token) {}
++  ~ChildProcess() { CloseHandle(process); }
++};
++std::map<jint, std::shared_ptr<ChildProcess>> g_children;  // pid -> owned generation, until reaped
+ 
+ // The program being started and its arguments' log text, for the log line
+ // of a failure.
+@@ -267,9 +275,24 @@ jint JNICALL ForkAndExec(JNIEnv* env, jobject, jbyteArray prog, jbyteArray arg_b
+   }
+   CloseHandle(pi.hThread);
+   jint pid = static_cast<jint>(pi.dwProcessId);
++  // The child's CPU is accounted in the process-wide ledger that the guest's
++  // wait4, getrusage and times read (docs/child-cpu-accounting.md). A child that
++  // cannot be registered is neither killed nor refused: it runs and is waited for
++  // as usual, and the totals become unavailable instead of silently missing it.
++  gesher::child_usage::Token usage_token = 0;
++  if (DWORD usage_error = gesher::child_usage::Register(pi.hProcess, &usage_token)) {
++    gesher::child_usage::MarkUnavailable(usage_error);
++    usage_token = 0;
++  }
+   {
+     std::lock_guard<std::mutex> lock(g_mutex);
+-    g_children[pid] = pi.hProcess;
++    // A live process object keeps its pid, so a pid already here is a record that
++    // lost its process: drop its ledger record rather than keep two owners.
++    auto stale = g_children.find(pid);
++    if (stale != g_children.end() && stale->second->usage_token != 0) {
++      gesher::child_usage::Forget(stale->second->usage_token);
++    }
++    g_children[pid] = std::make_shared<ChildProcess>(pi.hProcess, usage_token);
+   }
+ 
+   // Descriptor allocation happened before launch, so a failure cannot leave
+@@ -287,20 +310,35 @@ jint JNICALL ForkAndExec(JNIEnv* env, jobject, jbyteArray prog, jbyteArray arg_b
+ }
+ 
+ jint JNICALL WaitForProcessExit(JNIEnv*, jobject, jint pid) {
+-  HANDLE h = nullptr;
++  std::shared_ptr<ChildProcess> child;
+   {
+     std::lock_guard<std::mutex> lock(g_mutex);
+     auto it = g_children.find(pid);
+     if (it == g_children.end()) return 0;  // waitpid's ECHILD: the JDK answers 0
+-    h = it->second;
++    // Share this immutable generation while blocked: another waiter can retire
++    // the map entry without invalidating our handle. No per-wait duplication
++    // can fail and replace an otherwise authentic child status.
++    child = it->second;
+   }
+-  WaitForSingleObject(h, INFINITE);
++  HANDLE h = child->process;
++  gesher::child_usage::Token token = child->usage_token;
++  if (WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0) return -1;
+   DWORD code = 0;
+-  GetExitCodeProcess(h, &code);
++  if (!GetExitCodeProcess(h, &code)) return -1;
+   {
+     std::lock_guard<std::mutex> lock(g_mutex);
+-    g_children.erase(pid);
+-    CloseHandle(h);
++    auto it = g_children.find(pid);
++    if (it == g_children.end() || it->second.get() != child.get()) return 0;
++    if (token != 0) {
++      gesher::child_usage::Cpu cpu{};
++      bool consumed = false;
++      gesher::child_usage::Collect(token, &cpu, &consumed);
++      if (!consumed) gesher::child_usage::AbandonReaped(token);
++    }
++    // The OS wait and status query succeeded. An accounting failure cannot
++    // change that status or leave a child that Java's one-shot reaper cannot
++    // retry. The provider retires its handles and makes CPU queries fail.
++    g_children.erase(it);
+   }
+   int status = ex::ExitStatus(code);
+   // stdout and stderr can share the app's log handle. A single fprintf can
+@@ -341,7 +379,7 @@ void JNICALL DestroyProcess(JNIEnv*, jclass, jint pid) {
+ void JNICALL DestroyProcessForcibly(JNIEnv*, jclass, jint pid) {
+   std::lock_guard<std::mutex> lock(g_mutex);
+   auto it = g_children.find(pid);
+-  if (it != g_children.end()) TerminateProcess(it->second, 0x80 + kSigkill);
++  if (it != g_children.end()) TerminateProcess(it->second->process, 0x80 + kSigkill);
+ }
+ 
+ void JNICALL InitIDs(JNIEnv*, jclass) {}
+diff --git a/compat/posix/posix.cmake b/compat/posix/posix.cmake
+index 4097ff6dd..5fe42710a 100644
+--- a/compat/posix/posix.cmake
++++ b/compat/posix/posix.cmake
+@@ -2,6 +2,7 @@
+ # Headers in include/ shadow or extend mingw's; implementations in src/.
+ add_library(gesher_posix STATIC
+   ${CMAKE_CURRENT_LIST_DIR}/src/binder.cc
++  ${CMAKE_CURRENT_LIST_DIR}/src/child_usage.cc
+   ${CMAKE_CURRENT_LIST_DIR}/src/crash.cc
+   ${CMAKE_CURRENT_LIST_DIR}/src/dirent.cc
+   ${CMAKE_CURRENT_LIST_DIR}/src/dlfcn.cc
+@@ -98,6 +99,8 @@ target_link_options(gesher_posix INTERFACE -Wl,-u,gesher_ptrace_state_anchor_v1)
+ # DLL callers resolve the futex queue in the executable. Force a private anchor:
+ # an import library can satisfy the public owner symbol without extracting it.
+ target_link_options(gesher_posix INTERFACE -Wl,-u,gesher_futex_owner_anchor_v1)
++# Reaped-child CPU totals must also be shared by Bionic/libcore callers in DLLs.
++target_link_options(gesher_posix INTERFACE -Wl,-u,gesher_child_usage_owner_anchor_v1)
+ # One OFD registry for the executable and every linked AOSP DLL. Import the
+ # child's shared descriptions before application code can recycle its fds.
+ target_link_options(gesher_posix INTERFACE -Wl,-u,gesher_ofd_owner_anchor_v1)

@@ -1,0 +1,25 @@
+{
+  "native_runtime_approval": false,
+  "patch_sha256": "4dea17c9c5e28aa086d589b348a678fadf6721eb819632b04c6bf07a3c821b92",
+  "paths": [
+    "compat/bionic/stdio_bionic.cc",
+    "compat/posix/include/gesher/stdio.h",
+    "compat/posix/src/misc.cc",
+    "compat/posix/src/stdio_output.cc",
+    "compat/posix/src/stdio_stream_buffer.h"
+  ],
+  "previous_sha256": {
+    "compat/bionic/stdio_bionic.cc": "2ff4ba736e9943b07a555e532682ae2e6ddcaffd115e15f3b1be201c4660b15e",
+    "compat/posix/include/gesher/stdio.h": "20e0b97b5333daae70d28bb90190e9e4c4f12921561596bdc94cfee38ee47cd7",
+    "compat/posix/src/misc.cc": "982ff45060b56d1f43cc1580909f9b17ac66889eddf3772f1af52ec763e3648b",
+    "compat/posix/src/stdio_output.cc": "b777210b565d8eee802539c2e47c52138159fabe16ca4fdd9fd0c2679118d04f",
+    "compat/posix/src/stdio_stream_buffer.h": "f1a990222b0cf289d45c3ee747623368394647d19a221ed1f85ec706b04ce62d"
+  },
+  "source_sha256": {
+    "compat/bionic/stdio_bionic.cc": "5bb5e959e3a32cbc2ce0ab594724b7207b6fd921c6310e8c28766faf34bad13a",
+    "compat/posix/include/gesher/stdio.h": "721085722d4253cfdb4c54bce03c79de5815417b05905316589a22a7d076fdc2",
+    "compat/posix/src/misc.cc": "5b65a38b98964f89a5f9224c4db5ed4655d5a0e22fce5b0c3cd68138f54ffdfa",
+    "compat/posix/src/stdio_output.cc": "4a82b1d38908aee96ab6e058ac8a4131705f37045e76781a8ef47de328ffb4e2",
+    "compat/posix/src/stdio_stream_buffer.h": "8f508a1fe0a389cfdb83d54f90690cedf30fbe1112e31526bf5fb5264deeca8d"
+  }
+}

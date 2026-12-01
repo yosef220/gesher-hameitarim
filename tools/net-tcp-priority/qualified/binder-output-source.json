@@ -1,0 +1,13 @@
+{
+  "native_runtime_approval": false,
+  "patch_sha256": "ba7018ba5bb54f5da8e9bf71e30e8d1382c55041f64abf21d5020d143417316c",
+  "paths": [
+    "compat/binder/binderd.cc"
+  ],
+  "previous_sha256": {
+    "compat/binder/binderd.cc": "ca95f8f90139b095fa993659e345b3fa346b4acb3189791ce19f1e763eeb98ae"
+  },
+  "source_sha256": {
+    "compat/binder/binderd.cc": "47676bba490e3704e52ef9061813b98e0e891f577762733048dc1647356d1fa7"
+  }
+}
