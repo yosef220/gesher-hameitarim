@@ -155,6 +155,17 @@ if (Test-Path "$Dir/webview2_probe.exe") {
   $script:failed++
 }
 
+# WebStorage runs the activity under RunTimed (webview/Storage.ps1). The windowing
+# shard preloads this original helper. The unsharded runner reaches track37 before
+# track50, so load that same definition without running its tests.
+if (-not (Get-Command RunTimed -CommandType Function -ErrorAction SilentlyContinue)) {
+  . "$PSScriptRoot/../helpers/CloseProcessReaders.ps1"
+  $webviewHelperPlan = & "$PSScriptRoot/../helpers/Get-TestTrackPlan.ps1" -Shard windowing
+  foreach ($definition in $webviewHelperPlan.Helpers) {
+    . ([scriptblock]::Create($definition))
+  }
+}
+
 # --- 2. webapp.apk ----------------------------------------------------------
 $bcpWebView = (('core-oj', 'core-libart', 'core-icu4j', 'framework', 'gesher-app') | ForEach-Object { NoDrive "$Dir/$_.jar" }) -join ':'
 $dvmWebView = @("-Xbootclasspath:$bcpWebView", "-Ximage:$(NoDrive "$root/system")/framework/boot.art", '-Xint', '-Xusejit:false')
@@ -336,5 +347,6 @@ try {
   $env:GESHER_LOGS = $savedLogs
   Remove-Item Env:GESHER_SHORTCUTS -ErrorAction SilentlyContinue
 }
+. "$PSScriptRoot/../webview/Storage.ps1"
 . "$PSScriptRoot/../webview/Features.ps1"
 if ($failed -eq $webviewFailedBefore) { Write-Host 'INFO  webview: every check passed' }

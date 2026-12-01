@@ -432,6 +432,11 @@ jboolean JNICALL WebView2Host_clearOriginData(JNIEnv* env, jclass, jstring origi
   return Host::ClearOriginData(Str(env, origin), cb) ? JNI_TRUE : JNI_FALSE;
 }
 
+jboolean JNICALL WebView2Host_queryOriginStorage(JNIEnv* env, jclass, jstring origin, jlong cb) {
+  if (origin == nullptr) return JNI_FALSE;
+  return Host::QueryOriginStorage(Str(env, origin), cb) ? JNI_TRUE : JNI_FALSE;
+}
+
 const JNINativeMethod kMethods[] = {
     {"nRuntimeVersion", "()Ljava/lang/String;", reinterpret_cast<void*>(&WebView2Host_runtimeVersion)},
     {"nLoaderKind", "()Ljava/lang/String;", reinterpret_cast<void*>(&WebView2Host_loaderKind)},
@@ -492,6 +497,7 @@ const JNINativeMethod kMethods[] = {
     {"nDeleteCookies", "(IJ)Z", reinterpret_cast<void*>(&WebView2Host_deleteCookies)},
     {"nClearBrowsingData", "(IJ)Z", reinterpret_cast<void*>(&WebView2Host_clearBrowsingData)},
     {"nClearOriginData", "(Ljava/lang/String;J)Z", reinterpret_cast<void*>(&WebView2Host_clearOriginData)},
+    {"nQueryOriginStorage", "(Ljava/lang/String;J)Z", reinterpret_cast<void*>(&WebView2Host_queryOriginStorage)},
 };
 
 }  // namespace

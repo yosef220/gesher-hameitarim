@@ -2861,6 +2861,35 @@ bool Host::ClearOriginData(const std::wstring& origin, int64_t callback_id) {
   });
 }
 
+bool Host::QueryOriginStorage(const std::wstring& origin, int64_t callback_id) {
+  std::wstring key;
+  if (!OriginStorageKey(origin, &key)) return false;
+  return PostGlobal([key = std::move(key), callback_id](const GlobalWork& operation) {
+    WithCoreWebView([operation, key, callback_id](ICoreWebView2* wv) {
+      if (wv == nullptr) {
+        ReportGlobal(kGlobalStorage, callback_id, static_cast<int32_t>(E_FAIL), L"");
+        return;
+      }
+      const std::wstring params = L"{\"origin\":" + JsonString(key) + L"}";
+      auto pending = std::make_shared<GlobalCompletion>(operation);
+      HRESULT hr = wv->CallDevToolsProtocolMethod(
+          L"Storage.getUsageAndQuota", params.c_str(),
+          GESHER_CALLBACK(ICoreWebView2CallDevToolsProtocolMethodCompletedHandler,
+                          [pending, callback_id](HRESULT error, LPCWSTR result) -> HRESULT {
+                            GlobalWork work = std::move(pending->operation);
+                            if (!work) return S_OK;
+                            ReportGlobal(kGlobalStorage, callback_id, static_cast<int32_t>(error),
+                                         SUCCEEDED(error) && result ? result : L"");
+                            return S_OK;
+                          }).get());
+      if (FAILED(hr)) {
+        GlobalWork work = std::move(pending->operation);
+        if (work) ReportGlobal(kGlobalStorage, callback_id, static_cast<int32_t>(hr), L"");
+      }
+    });
+  });
+}
+
 bool Host::ClearBrowsingData(int32_t kinds, int64_t callback_id) {
   return PostGlobal([kinds, callback_id](const GlobalWork& operation) {
     WithCoreWebView([operation, kinds, callback_id](ICoreWebView2* wv) {

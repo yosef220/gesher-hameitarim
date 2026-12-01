@@ -81,6 +81,7 @@ enum Event : int32_t {
 enum GlobalEvent : int32_t {
   kGlobalCookies = 1,  // id: callback id; arg: HRESULT; a: "name=value; ..."
   kGlobalDone = 2,     // id: callback id; arg: HRESULT
+  kGlobalStorage = 3,  // id: callback id; arg: HRESULT; a: real usage/quota JSON
 };
 
 class Listener {
@@ -284,6 +285,8 @@ class Host {
   // HTTP(S) WebStorage origin: first-party file systems and IndexedDB only.
   // Invalid/unsupported serialized origins are rejected without a callback.
   static bool ClearOriginData(const std::wstring& origin, int64_t callback_id);
+  // A first-party HTTP(S) origin's actual Chromium quota-manager measurement.
+  static bool QueryOriginStorage(const std::wstring& origin, int64_t callback_id);
 
   // For the WebView thread (webview_host.cc).
   struct Impl;
