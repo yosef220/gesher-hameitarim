@@ -273,6 +273,7 @@ final class Installer {
             try {
                 ApkPackage installedPackage = open(e);
                 ContactsProviderSupport.checkPackageAdmission(installedPackage);
+                UserDictionaryProvider.checkPackageAdmission(installedPackage);
                 result.add(installedPackage);
             } catch (Exception ex) {
                 SystemServer.log("installed package " + e.packageName + " at " + e.codePath
@@ -496,6 +497,7 @@ final class Installer {
         if (recorded != null) {
             ApkPackage parsed = ApkPackage.parseCodeDirectory(recorded.codePath);
             ContactsProviderSupport.checkPackageAdmission(parsed);
+            UserDictionaryProvider.checkPackageAdmission(parsed);
             return unchanged(apk, recorded.packageName, parsed, recorded, null, restrictedAllowlist,
                     authorize);
         }
@@ -521,6 +523,7 @@ final class Installer {
             }
             ApkPackage parsed = ApkPackage.parse(source.getAbsolutePath());
             ContactsProviderSupport.checkPackageAdmission(parsed);
+            UserDictionaryProvider.checkPackageAdmission(parsed);
             String pkg = parsed.packageName;
             if (tempDir == null) {
                 incomingSplits = companionsOf(pkg, incomingSplits);
@@ -632,6 +635,7 @@ final class Installer {
             // download that could change after its initial parse/verification.
             ApkPackage staged = ApkPackage.parseCodeDirectory(code.getPath());
             ContactsProviderSupport.checkPackageAdmission(staged);
+            UserDictionaryProvider.checkPackageAdmission(staged);
             android.content.pm.Signature[] stagedSigners = staged.verifiedSignatures();
             if (!pkg.equals(staged.packageName) || staged.versionCode() != parsed.versionCode()
                     || !Arrays.equals(newSigners, stagedSigners)

@@ -230,6 +230,7 @@ public final class PackageManagerService extends IPackageManager.Default {
                         + " skipped: claims a built-in contacts authority");
                 continue;
             }
+            checkBuiltInProviderOwner(p);
             if (map.put(p.packageName, p) != null) throw new IllegalArgumentException("Duplicate installed package");
         }
         if (cohost) {
@@ -243,6 +244,10 @@ public final class PackageManagerService extends IPackageManager.Default {
                 identity.accept();
             }
         }
+        // Reserve the hosted identity outside the ordinary package admission lock. A confined
+        // cohost process opens no persistent identity ledger (see the cohost branch above),
+        // so it hosts no built-in dictionary.
+        if (userDictionaryHosted()) UserDictionaryProvider.uid();
         mPermissions.initializePackages();
     }
 
@@ -263,6 +268,7 @@ public final class PackageManagerService extends IPackageManager.Default {
     private static void checkBuiltInProviderOwner(ApkPackage pkg) {
         try {
             ContactsProviderSupport.checkPackageAdmission(pkg);
+            UserDictionaryProvider.checkPackageAdmission(pkg);
         } catch (android.content.pm.PackageParser.PackageParserException conflict) {
             throw new IllegalArgumentException(conflict.getMessage(), conflict);
         }
@@ -539,6 +545,7 @@ public final class PackageManagerService extends IPackageManager.Default {
     public boolean isPackageAvailable(String packageName, int userId) {
         if (userId != 0) return false;
         if ("android".equals(packageName)) return true;
+        if (UserDictionaryProvider.PACKAGE.equals(packageName)) return userDictionaryVisible();
         return get(packageName) != null
                 || BrowserPackageSupport.isBrowserPackage(packageName);
     }
@@ -559,6 +566,9 @@ public final class PackageManagerService extends IPackageManager.Default {
                 };
             }
             return info;
+        }
+        if (UserDictionaryProvider.PACKAGE.equals(packageName)) {
+            return userDictionaryVisible() ? UserDictionaryProvider.packageInfo(flags) : null;
         }
         ApkPackage p = get(packageName);
         if (p != null) {
@@ -598,6 +608,9 @@ public final class PackageManagerService extends IPackageManager.Default {
     public ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
         if (userId != 0) return null;
         if ("android".equals(packageName)) return platformApplication();
+        if (UserDictionaryProvider.PACKAGE.equals(packageName)) {
+            return userDictionaryVisible() ? UserDictionaryProvider.applicationInfo() : null;
+        }
         ApkPackage p = get(packageName);
         if (p != null) {
             return p.applicationInfo(flags);
@@ -623,6 +636,9 @@ public final class PackageManagerService extends IPackageManager.Default {
 
     @Override
     public int getTargetSdkVersion(String packageName) {
+        if (UserDictionaryProvider.PACKAGE.equals(packageName)) {
+            return userDictionaryVisible() ? android.os.Build.VERSION.SDK_INT : -1;
+        }
         ApkPackage p = get(packageName);
         return p == null ? -1 : p.parsed.getTargetSdkVersion();
     }
@@ -715,7 +731,7 @@ public final class PackageManagerService extends IPackageManager.Default {
         for (String removing : mRemoving.keySet()) packages.remove(removing);
         ApkPackage caller = packages.get(source);
         if (caller == null) return false;
-        PackageVisibility visibility = new PackageVisibility(packages, false,
+        PackageVisibility visibility = new PackageVisibility(packages, false, userDictionaryHosted(),
                 mPermissions::isDeclaredProtectedBroadcast);
         // Package admission assigns isolated or authenticated shared identities
         // in both signature-spoofing modes.
@@ -744,6 +760,10 @@ public final class PackageManagerService extends IPackageManager.Default {
 
     /** The provider with authority {@code authority} (one of its authorities), or null. */
     synchronized ProviderInfo provider(String authority, long flags) {
+        if (UserDictionaryProvider.AUTHORITY.equals(authority)) {
+            return userDictionaryHosted() && UserDictionaryProvider.matchesProviderFlags(flags)
+                    ? UserDictionaryProvider.providerInfo() : null;
+        }
         for (ApkPackage p : providerPackages(authority)) {
             if (isRemovalPending(p.packageName)) continue;
             ProviderInfo info = p.providerForAuthority(authority, flags);
@@ -832,6 +852,7 @@ public final class PackageManagerService extends IPackageManager.Default {
     @Override
     public ProviderInfo resolveContentProvider(String name, long flags, int userId) {
         if (userId != 0) return null;
+        if (UserDictionaryProvider.AUTHORITY.equals(name) && !userDictionaryVisible()) return null;
         ProviderInfo hosted = hostedProvider(name);
         if (hosted != null) {
             if (ContactsProviderSupport.isSystemAuthority(name)
@@ -864,10 +885,67 @@ public final class PackageManagerService extends IPackageManager.Default {
     }
 
     @Override
+    public synchronized ParceledListSlice<ProviderInfo> queryContentProviders(
+            String processName, int uid, long flags, String metaDataKey) {
+        int callingUid = Binder.getCallingUid();
+        List<ProviderInfo> result = new ArrayList<>();
+        int userId = processName == null ? android.os.UserHandle.getCallingUserId()
+                : android.os.UserHandle.getUserId(uid);
+        // AOSP authorizes the selected user before its nonexistent-user return.
+        enforceCrossUserPermission(userId, "queryContentProviders");
+        if (userId != 0) {
+            return new ParceledListSlice<>(result);
+        }
+        PackageVisibility visibility = packageVisibility();
+        if (metaDataKey == null) {
+            addSystemProvider(result, userDictionaryHosted() ? UserDictionaryProvider.providerInfo() : null,
+                    visibility, callingUid, processName, uid, flags);
+            addSystemProvider(result, hostedProvider(DocumentsStorageProvider.AUTHORITY),
+                    visibility, callingUid, processName, uid, flags);
+        }
+        for (ApkPackage pkg : mPackages.values()) {
+            if (isRemovalPending(pkg.packageName)
+                    || !visibility.canSee(callingUid, pkg.packageName)) continue;
+            if ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0 && !pkg.isSystemAddon()) continue;
+            long queryFlags = metaDataKey == null ? flags : flags | PackageManager.GET_META_DATA;
+            for (ProviderInfo info : pkg.providers(queryFlags)) {
+                if (processName != null && (!processName.equals(info.processName)
+                        || uid != info.applicationInfo.uid)) continue;
+                if (metaDataKey != null && (info.metaData == null
+                        || !info.metaData.containsKey(metaDataKey))) continue;
+                if ((flags & PackageManager.GET_META_DATA) == 0) {
+                    info.metaData = null;
+                    info.applicationInfo.metaData = null;
+                }
+                result.add(info);
+            }
+        }
+        result.sort((first, second) -> Integer.compare(second.initOrder, first.initOrder));
+        return new ParceledListSlice<>(result);
+    }
+
+    private static void addSystemProvider(List<ProviderInfo> result, ProviderInfo info,
+            PackageVisibility visibility, int callingUid, String processName, int uid, long flags) {
+        if (info == null || !visibility.canSee(callingUid, info.packageName)) return;
+        long directBoot = flags & (PackageManager.MATCH_DIRECT_BOOT_AWARE
+                | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
+        long bootType = info.directBootAware ? PackageManager.MATCH_DIRECT_BOOT_AWARE
+                : PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+        if (directBoot != 0 && (directBoot & bootType) == 0) return;
+        if (processName == null || processName.equals(info.processName)
+                && uid == info.applicationInfo.uid) result.add(info);
+    }
+
+    @Override
     public ProviderInfo getProviderInfo(ComponentName className, long flags, int userId) {
         if (userId != 0 || className == null) return null;
         if (ContactsProviderSupport.PACKAGE.equals(className.getPackageName())) {
             return ContactsProviderSupport.providerForComponent(className.getClassName(), flags);
+        }
+        if (UserDictionaryProvider.PACKAGE.equals(className.getPackageName())) {
+            return UserDictionaryProvider.matchesProviderFlags(flags)
+                    && UserDictionaryProvider.CLASS.equals(className.getClassName()) && userDictionaryVisible()
+                    ? UserDictionaryProvider.providerInfo() : null;
         }
         if (isRemovalPending(className.getPackageName())) return null;
         ApkPackage p = get(className.getPackageName());
@@ -881,6 +959,7 @@ public final class PackageManagerService extends IPackageManager.Default {
     @Override
     public synchronized ParceledListSlice getInstalledPackages(long flags, int userId) {
         List<PackageInfo> result = new ArrayList<>();
+        if (userId == 0 && userDictionaryVisible()) result.add(UserDictionaryProvider.packageInfo(flags));
         for (ApkPackage p : mPackages.values()) {
             result.add(installedInfo(p, flags));
         }
@@ -916,6 +995,7 @@ public final class PackageManagerService extends IPackageManager.Default {
     @Override
     public synchronized ParceledListSlice getInstalledApplications(long flags, int userId) {
         List<ApplicationInfo> result = new ArrayList<>();
+        if (userId == 0 && userDictionaryVisible()) result.add(UserDictionaryProvider.applicationInfo());
         for (ApkPackage p : mPackages.values()) {
             result.add(p.applicationInfo(flags));
         }
@@ -1085,6 +1165,10 @@ public final class PackageManagerService extends IPackageManager.Default {
     }
 
     private void enforceCrossUser(int userId) {
+        enforceCrossUserPermission(userId, "Package access");
+    }
+
+    private void enforceCrossUserPermission(int userId, String operation) {
         if (userId < 0) throw new IllegalArgumentException("Invalid userId " + userId);
         int callingUid = Binder.getCallingUid();
         if (android.os.UserHandle.getUserId(callingUid) != userId
@@ -1094,7 +1178,7 @@ public final class PackageManagerService extends IPackageManager.Default {
                         Binder.getCallingPid(), callingUid) != PackageManager.PERMISSION_GRANTED
                 && mPermissions.checkProcessPermission("android.permission.INTERACT_ACROSS_USERS",
                         Binder.getCallingPid(), callingUid) != PackageManager.PERMISSION_GRANTED) {
-            throw new SecurityException("Package access requires cross-user permission");
+            throw new SecurityException(operation + " requires cross-user permission");
         }
     }
 
@@ -1685,6 +1769,10 @@ public final class PackageManagerService extends IPackageManager.Default {
         if (uid == android.os.Process.SHELL_UID) {
             return sharedUidName("android.uid.shell", uid, bulk);
         }
+        if (uid >= android.os.Process.FIRST_APPLICATION_UID && userDictionaryHosted()
+                && uid == UserDictionaryProvider.uid()) {
+            return userDictionaryVisible() ? sharedUidName(UserDictionaryProvider.SHARED_USER, uid, bulk) : null;
+        }
         for (ApkPackage pkg : mPackages.values()) {
             if (pkg.uid() != uid) continue;
             String shared = pkg.sharedUserId();
@@ -1703,6 +1791,10 @@ public final class PackageManagerService extends IPackageManager.Default {
     public String[] getPackagesForUid(int uid) {
         if (uid == android.os.Process.SYSTEM_UID) return new String[] {"android"};
         if (uid == android.os.Process.SHELL_UID) return new String[] {"com.android.shell"};
+        if (uid >= android.os.Process.FIRST_APPLICATION_UID && userDictionaryHosted()
+                && uid == UserDictionaryProvider.uid()) {
+            return userDictionaryVisible() ? new String[] {UserDictionaryProvider.PACKAGE} : null;
+        }
         List<String> result = new ArrayList<>();
         for (ApkPackage pkg : mPackages.values()) if (pkg.uid() == uid) result.add(pkg.packageName);
         return result.isEmpty() ? null : result.toArray(new String[0]);
@@ -1767,6 +1859,18 @@ public final class PackageManagerService extends IPackageManager.Default {
         return visible ? visibility.apk(packageName) : null;
     }
 
+    /**
+     * The built-in dictionary's identity comes from the persistent identity ledger, which a
+     * confined cohost process never opens, so only a full device or a standalone process hosts it.
+     */
+    private boolean userDictionaryHosted() { return !mCohost; }
+
+    private boolean userDictionaryVisible() {
+        return userDictionaryHosted()
+                && packageVisibility().canSee(Binder.getCallingUid(), UserDictionaryProvider.PACKAGE);
+    }
+
+    /** Shared installed visibility snapshot for provider enumeration and package queries. */
     private PackageVisibility packageVisibility() {
         Map<String, ApkPackage> packages;
         boolean browser;
@@ -1776,7 +1880,7 @@ public final class PackageManagerService extends IPackageManager.Default {
             browser = !mPackages.containsKey(BrowserPackageSupport.PACKAGE)
                     && !mRemoving.containsKey(BrowserPackageSupport.PACKAGE);
         }
-        return new PackageVisibility(packages, browser,
+        return new PackageVisibility(packages, browser, userDictionaryHosted(),
                 mPermissions::isDeclaredProtectedBroadcast);
     }
 
@@ -1787,6 +1891,7 @@ public final class PackageManagerService extends IPackageManager.Default {
         // and makes even a query about the caller's own installed app throw.
         if (userId != 0 || isRemovalPending(packageName)) return null;
         if ("android".equals(packageName)) return new int[0];
+        if (UserDictionaryProvider.PACKAGE.equals(packageName)) return userDictionaryVisible() ? new int[0] : null;
         ApkPackage pkg = get(packageName);
         if (pkg == null || ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0 && !pkg.isSystemAddon())) {
             return null;

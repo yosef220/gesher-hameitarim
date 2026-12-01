@@ -55,6 +55,7 @@ final class ContentProviders {
     private final PackageManagerService mPm;
     private final ActivityTaskManagerService mAtm;
     private final SettingsProvider mSettings;
+    private final UserDictionaryProvider mUserDictionary;
     private final DocumentsStorageProvider mDocumentsStorage;
     private final CallLogProvider mCallLog;
     private final ContactsProvider mContacts;
@@ -196,6 +197,7 @@ final class ContentProviders {
         mCallers = new CallerIdentity(pm, atm);
         mUriGrants = new UriGrants(pm, atm, this);
         mSettings = new SettingsProvider(pm, atm);
+        mUserDictionary = new UserDictionaryProvider(pm, atm);
         // CaptioningManager's Secure keys follow Windows' caption style (CaptioningBridge).
         WindowsCaptions captions = WindowsCaptions.create();
         if (captions != null) {
@@ -246,8 +248,12 @@ final class ContentProviders {
     SettingsProvider settingsProvider() { return mSettings; }
 
     static boolean hasAuthority(ProviderInfo info, String authority) {
-        if (info == null || info.authority == null || authority == null) return false;
-        for (String declared : info.authority.split(";")) if (authority.equals(declared)) return true;
+        return info != null && hasDeclaredAuthority(info.authority, authority);
+    }
+
+    static boolean hasDeclaredAuthority(String declarations, String authority) {
+        if (declarations == null || authority == null) return false;
+        for (String declared : declarations.split(";")) if (authority.equals(declared)) return true;
         return false;
     }
 
@@ -395,6 +401,11 @@ final class ContentProviders {
         String actualPackage = callerPackage(caller, callingPackage);
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
+        }
+        // A confined cohost process hosts no built-in dictionary (no identity ledger, no
+        // system directory): the authority stays unknown there, as on a device without it.
+        if (UserDictionaryProvider.AUTHORITY.equals(name) && !mPm.isCohost()) {
+            return mUserDictionary.holder();
         }
         if (DocumentsStorageProvider.AUTHORITY.equals(name)) {
             RegisteredProvider registration = registeredProvider(name);

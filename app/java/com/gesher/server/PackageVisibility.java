@@ -50,6 +50,15 @@ final class PackageVisibility {
 
     PackageVisibility(Map<String, ApkPackage> installed, boolean browser,
             Predicate<String> protectedBroadcast) {
+        this(installed, browser, true, protectedBroadcast);
+    }
+
+    /**
+     * {@code dictionary}: the built-in dictionary package is hosted here. A confined cohost
+     * process hosts none (it opens no persistent identity ledger to reserve its identity).
+     */
+    PackageVisibility(Map<String, ApkPackage> installed, boolean browser, boolean dictionary,
+            Predicate<String> protectedBroadcast) {
         mPlatformProtectedBroadcast = protectedBroadcast;
         mPackages.put("android", new Entry("android", Process.SYSTEM_UID, null, 36));
         for (ApkPackage apk : installed.values()) {
@@ -57,6 +66,7 @@ final class PackageVisibility {
                     apk.parsed.getTargetSdkVersion()));
             mProtectedBroadcasts.addAll(apk.parsed.getProtectedBroadcasts());
         }
+        if (dictionary) addHost(UserDictionaryProvider.applicationInfo());
         // Preserve the identity of the existing host definitions. These entries
         // do not supply an installed APK manifest or any additional visibility edge.
         if (browser) addHost(BrowserPackageSupport.createApplicationInfo(0));
@@ -149,6 +159,9 @@ final class PackageVisibility {
         ParsedPackage querying = source.apk.parsed;
         if (querying.getQueriesPackages().contains(target.name)) return true;
         if (target.apk == null) {
+            if (UserDictionaryProvider.PACKAGE.equals(target.name)) {
+                return querying.getQueriesProviders().contains(UserDictionaryProvider.AUTHORITY);
+            }
             if (BrowserPackageSupport.PACKAGE.equals(target.name)) {
                 for (Intent query : querying.getQueriesIntents()) {
                     if (matches(query, BrowserPackageSupport.filter(), false)) return true;
