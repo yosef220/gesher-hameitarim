@@ -51,6 +51,13 @@ bool BoundaryWriteFile(HANDLE handle, const void* input, DWORD wanted, DWORD* wr
 #include "binder_wire.h"
 #include "binder_file_descriptions.h"
 #include "binder_sg.h"
+#ifdef _WIN32
+// binderd.cc כולל את שלוש הכותרות האלה (זהות תהליכים, AppContainer ותעלת ההפעלה). האזור המחולץ מצהיר על ה-namespaces שלהן, ולכן
+// ההידור ל-Windows צריך אותן. ב-Linux אין windows.h, והרתמה לא נתמכת שם עם הקובץ הזה (ראו test_binder_output_ownership.py).
+#include "../../compat/posix/include/gesher/windows_process_identity.h"
+#include "../../compat/framework/app_container.h"
+#include "../../compat/binder/launch_channel.h"
+#endif
 
 #ifndef BINDER_OUTPUT_COUNTING
 #define BINDER_OUTPUT_COUNTING 1

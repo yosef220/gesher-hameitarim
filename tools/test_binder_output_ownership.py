@@ -36,6 +36,13 @@ def generated(source: str) -> str:
     if core.count(sandbox_flag) > 1:
         raise RuntimeError('AppContainer admission flag boundary is not unique')
     core = core.replace(sandbox_flag, '[[maybe_unused]] ' + sandbox_flag)
+    # מצב הברוקר של AppContainer שמחוץ לרכיב הזה (שלוש מילות מצב והפונקציות שמשרתות אותן) נשאר מוצהר בדיוק כמו בייצור, אבל הליבה המחולצת
+    # לא קוראת אותו. ההערה מונעת את האזהרה על קוד שאינו בשימוש, בלי לשנות הצהרה או ערך ובלי להפעיל או לדמות כלום.
+    for declaration in ('bool g_record_only = false;', 'std::atomic<bool> g_netlink_inspection = false;',
+                        'gesher::process_identity::Sid g_record_container;'):
+        if core.count(declaration) != 1:
+            raise RuntimeError('AppContainer broker state boundary is not unique: ' + declaration)
+        core = core.replace(declaration, '[[maybe_unused]] ' + declaration)
     io = section(source, 'bool ReadExact(HANDLE pipe,', 'uint64_t RandomKey() {')
     dispatch = section(source, 'int DoIoctl(Proc* proc,', 'void Serve(HANDLE pipe) {')
     start = dispatch.index('if (op == wire::kWriteRead) {') + len('if (op == wire::kWriteRead) {')
@@ -65,6 +72,10 @@ bool DispatchBufferFinish(Thread* thread, uint32_t op, In req, WireReply& reply)
 }  // the unchanged production anonymous namespace
 '''.replace('@BODY@', body).replace('@FINISH_BODY@', finish_body)
     production = core + io + dispatch + wrapper
+    for function in ('bool ReadStandaloneRequest(', 'void ServeDropWorker('):
+        if production.count(function) != 1:
+            raise RuntimeError('AppContainer broker function boundary is not unique: ' + function)
+        production = production.replace(function, '[[maybe_unused]] ' + function)
     anchor = '    bytes.insert(bytes.end(), b, b + n);'
     if production.count(anchor) != 1:
         raise RuntimeError('Production output accounting anchor changed')
@@ -103,6 +114,11 @@ def main() -> None:
         cpp = work / 'broker-output.cc'
         cpp.write_text(generated(source))
         windows = os.name == 'nt' or args.compile_only
+        if not windows and 'namespace peer = gesher::binder_peer;' in source:
+            # binderd.cc כולל מאז #427 ו-#429 את שכבות הזהות והתעלה של AppContainer, שהכותרות שלהן דורשות את windows.h.
+            # הרתמה של Linux מחליפה את Win32 בגבול קטן שלא מכסה אותן, ולכן אי אפשר להריץ אותה על הקובץ הזה.
+            raise SystemExit('הרתמה של Linux לא נתמכת עם binderd.cc שכולל את שכבת הזהות של AppContainer. '
+                             'מהדרים עם --compile-only (למשל llvm-mingw) או מריצים ב-Windows.')
         executable = args.output.resolve() if args.output else work / ('broker-output.exe' if windows else 'broker-output')
         executable.parent.mkdir(parents=True, exist_ok=True)
         command = shlex.split(args.cxx) + ['-std=c++20', '-O2', '-g', '-Wall', '-Wextra', '-Werror',
