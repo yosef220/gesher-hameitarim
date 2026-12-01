@@ -550,6 +550,8 @@ def preceding_netlink_sources():
   work=Path(temporary)
   for path,digest in sources.items():
    source=(ROOT/path).read_bytes()
+   # שכבת #234 (child-cpu-accounting) מונחת מעל שכבת netlink על posix.cmake: מתהפכת קודם.
+   if path=='compat/posix/posix.cmake':source=preceding_child_cpu_sources()[path]
    assert hashlib.sha256(source).hexdigest()==digest,path
    if path in paths:
     (work/path).parent.mkdir(parents=True,exist_ok=True)
@@ -564,6 +566,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'child-cpu-accounting':'b9b3d607b67cfa2dc794ee0953c4956630aa7b6bd59d3382c02a9ad5f4010b92',
  'snprintf-bounds':'11e5279bd16215f09da52fe05224435e65699bce1a6fbd0794342dee4b3b6c9c',
  'stdio-scan':'674e24d5f73d8b485e20157a9fb309d7688b60797d918d73e7cd3ade95a7dbe7',
  'stdio-line':'166869e5c2ed20f435dc08fbebbed504de3fa209be1f1d2d6d1cfbdf276652f1',
@@ -657,6 +660,19 @@ def preceding_stdio_sources():
  current={}
  for name in STDIO_STACK:current.update(preceding_qualified_layer(name,current))
  return current
+# #234 (זמן CPU של תהליכי ילד) משנה שלושה קבצים נעוצים: posix.cmake (נעוץ בשכבת netlink, בשכבת הזהות ובקבלת ה-OFD) ו-
+# process_bionic.cc ו-libcore/process.cc (נעוצים בקבלת ה-OFD). השכבה מתהפכת ראשונה: ב-preceding_netlink_sources ל-posix.cmake,
+# וב-preceding_ofd_sources לשני האחרים (מקדימה את כל הדיקטים, ולכן הגרסה של netlink ל-posix.cmake גוברת עליה שם).
+CHILD_CPU_LAYER='child-cpu-accounting'
+CHILD_CPU_CONTROLS={
+ CHILD_CPU_LAYER:[
+  ('compat/posix/posix.cmake',b'-Wl,-u,gesher_child_usage_owner_anchor_v1',b'-Wl,-u,gesher_child_usage_owner_anchor_v0'),
+  ('compat/bionic/process_bionic.cc',b'if (!consumed) child_usage::AbandonReaped(child.usage_token);',b'if (consumed) child_usage::AbandonReaped(child.usage_token);'),
+  ('compat/bionic/process_bionic.cc',b'if (child.usage_token != 0) child_usage::Forget(child.usage_token);',b'if (child.usage_token != 0) {}'),
+  ('compat/libcore/process.cc',b'gesher::child_usage::MarkUnavailable(usage_error);',b'(void)usage_error;'),
+ ],
+}
+def preceding_child_cpu_sources():return preceding_qualified_layer(CHILD_CPU_LAYER,{})
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -671,7 +687,7 @@ def preceding_ofd_sources():
  assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths
  netlink=preceding_netlink_sources()
  # שכבות ה-stdio המוערמות מתהפכות לפני שכבת PR73 (shared-stdio) וקבלת ה-OFD, שמקבלות אותן דרך identity.
- identity={**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources()}
+ identity={**preceding_child_cpu_sources(),**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources()}
  memfd_lease=preceding_memfd_lease_sources(identity)
  shared_stdio=preceding_shared_stdio_sources(qualification,identity)
  assert memfd_lease.keys().isdisjoint(shared_stdio),'source qualifications overlap'
@@ -991,6 +1007,10 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת child-cpu-accounting (#234).
+  *[(path,before,after) for path,before,after in CHILD_CPU_CONTROLS[CHILD_CPU_LAYER]],
+  ('tools/net-tcp-priority/qualified/child-cpu-accounting-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/child-cpu-accounting-source.patch',b'@@',b'@x'),
   # שכבת snprintf-bounds (#370).
   ('tools/net-tcp-priority/qualified/snprintf-bounds-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/snprintf-bounds-source.patch',b'@@',b'@x'),
@@ -1047,7 +1067,7 @@ def transition_negative_controls():
    if repin and lease:
     message=str(rejected)
     assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=name,(name,message)
- repinned_stacked=stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)
+ repinned_stacked=stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
  print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked))
 if __name__=='__main__':
  import sys
