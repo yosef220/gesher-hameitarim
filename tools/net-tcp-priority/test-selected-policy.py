@@ -265,7 +265,7 @@ RECEIPT_SOURCE_BLOCK=b'''  if ($null -ne $SourceIdentity) {
 # then EVERY earlier preservation assertion below still runs on its result.
 # Coupled OFD/stdio/pipe source files are pinned by the same qualification.
 # No supplier, socket core, fixture predicate, deadline or DAG is exempted.
-OFD_QUALIFICATION_SHA256 = '9512156833c9d5dff459e7b0768ac5467138acc8a1268695e26fb3e39933fe01'
+OFD_QUALIFICATION_SHA256 = '6c9752b00b39b60694b0a61a0a5acff24e1bab2d17b9f0fae0081d86cb3ddc2d'
 # PR73 unifies Bionic conversion metadata with the existing shared stream
 # owner. Keep the original OFD receipt and all of its 71 source digests intact.
 # Only this separately pinned four-file transition may be reversed to main's
@@ -273,7 +273,7 @@ OFD_QUALIFICATION_SHA256 = '9512156833c9d5dff459e7b0768ac5467138acc8a1268695e26f
 # qualifies Windows execution nor replaces review of the production delta.
 SHARED_STDIO_BASE = '6d7638b789e21cba6270c1dbfabe5091680c4100'
 SHARED_STDIO_FEATURE_HEAD = 'de1e43c391275137c7b7b25dc170892684d55b5e'
-SHARED_STDIO_TRANSITION_SHA256 = '6de1e4d1363de0477e9c89aec4ae4b9b16cd1ee5b2bd1c002d626e5e129dd443'
+SHARED_STDIO_TRANSITION_SHA256 = '8e28669c6d0d077f330d00191846c9b73e40afa12bde0da6ad0bbabd6203f013'
 SHARED_STDIO_PATHS = (
  'compat/bionic/stdio_bionic.cc',
  'compat/posix/include/gesher/stdio.h',
@@ -281,7 +281,7 @@ SHARED_STDIO_PATHS = (
  'compat/posix/src/stdio_output.cc',
 )
 
-def preceding_shared_stdio_sources(qualification):
+def preceding_shared_stdio_sources(qualification, identity):
  folder=ROOT/'tools/net-tcp-priority/qualified'
  raw=(folder/'shared-stdio-source.json').read_bytes()
  assert hashlib.sha256(raw).hexdigest()==SHARED_STDIO_TRANSITION_SHA256,'shared-stdio source transition changed'
@@ -301,7 +301,7 @@ def preceding_shared_stdio_sources(qualification):
      ('diff --git a/'+path+' b/'+path).encode() for path in paths],'shared-stdio patch paths changed'
  current={};baseline={}
  for path in paths:
-  current[path]=(ROOT/path).read_bytes()
+  current[path]=identity.get(path,(ROOT/path).read_bytes())
   assert hashlib.sha256(current[path]).hexdigest()==transition['after_sha256'][path],path
   baseline[path]=subprocess.check_output(['git','-C',str(ROOT),'show',SHARED_STDIO_BASE+':'+path])
   assert hashlib.sha256(baseline[path]).hexdigest()==transition['before_sha256'][path],path
@@ -328,15 +328,57 @@ def preceding_shared_stdio_sources(qualification):
 # only that exact transition to main 1a3a5c244d643c7c93b621326857c6b8c858d5bb;
 # the original OFD receipt and every one of its hashes remain unchanged below.
 # This source qualification grants no supplier, controller or runtime approval.
-PROPERTY_REVISION_SHA256 = 'fc2e4d97ee02d1f32e49aeccd648ee386cd44debf9092b4eef48b0c7e2f1499a'
+PROPERTY_REVISION_SHA256 = '2a4fd531e6609b7705710c212d7772e1e94c41d3618323f5641852fb62fe4c24'
 PROPERTY_REVISION_HEADER_SHA256 = '9832b7d1282efb24bf0cf621b3dc8cb1c1279e0988b7895add146e3193364ac3'
 PROPERTY_REVISION_PATCH_SHA256 = '5bb1443e1964494445e1818a9d6116979e095b23856fcf7a96f0850f865eab27'
-def preceding_logging_property_source():
+# #421 makes the property area's build.prop loader keep ro.opengles.version only
+# as a version Gesher serves (gesher/gles_version_property.h): one include and
+# one filter line in Initial(). Reverse only that exact transition to the bytes
+# PROPERTY_REVISION_SHA256 pins, then the NATIVE-13 transition below as before.
+# This source qualification grants no supplier, controller or runtime approval.
+GLES_PROPERTY_SHA256 = '4d7926dd316851b91bd45620a967da119b54e2408c44e351303ab937866f440c'
+GLES_PROPERTY_PATCH = 'tools/net-tcp-priority/qualified/gles-property-source.patch'
+GLES_PROPERTY_PATCH_SHA256 = '72a6c1c9ba827072ba13c9aac32774e4dcda74260d54f8853e25ae7971be06f6'
+def preceding_gles_property_source(source):
  path='compat/posix/src/system_properties.cc'
- source=(ROOT/path).read_bytes()
+ assert hashlib.sha256(source).hexdigest()==GLES_PROPERTY_SHA256,path
+ patch=(ROOT/GLES_PROPERTY_PATCH).read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==GLES_PROPERTY_PATCH_SHA256,'gles property transition changed'
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==[path]
+ with tempfile.TemporaryDirectory(prefix='gesher-gles-property-qualification-') as temporary:
+  work=Path(temporary)
+  (work/path).parent.mkdir(parents=True)
+  (work/path).write_bytes(source)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  previous=(work/path).read_bytes()
+  # The transition applied forward to the reversed bytes reproduces every current byte.
+  subprocess.run(['git','apply','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  assert (work/path).read_bytes()==source,'gles property transition does not reproduce: '+path
+ return previous
+# /proc/self/map_files (wave 6, item 11) adds one helper and four lookups to
+# procfs.cc, which the OFD receipt pins by digest. Reverse only that exact patch
+# to recover the receipt's bytes; any other change to procfs.cc still fails.
+PROCFS_MAP_FILES_PATCH='tools/net-tcp-priority/qualified/procfs-map-files.patch'
+PROCFS_MAP_FILES_PATCH_SHA256='19508b920e6a1542851ab66eff9a3d54c0a77da6d294998c17473bba9819075a'
+def preceding_procfs_source(actual):
+ path='compat/posix/src/procfs.cc'
+ patch=(ROOT/PROCFS_MAP_FILES_PATCH).read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==PROCFS_MAP_FILES_PATCH_SHA256,'procfs map_files transition changed'
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==[path]
+ with tempfile.TemporaryDirectory(prefix='gesher-procfs-qualification-') as temporary:
+  work=Path(temporary)
+  (work/path).parent.mkdir(parents=True)
+  (work/path).write_bytes(actual)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  return (work/path).read_bytes()
+def preceding_logging_property_source(source, header_source):
+ path='compat/posix/src/system_properties.cc'
+ source=preceding_gles_property_source(source)
  assert hashlib.sha256(source).hexdigest()==PROPERTY_REVISION_SHA256,path
  header='compat/posix/include/gesher/system_properties.h'
- assert hashlib.sha256((ROOT/header).read_bytes()).hexdigest()==PROPERTY_REVISION_HEADER_SHA256,header
+ assert hashlib.sha256(header_source).hexdigest()==PROPERTY_REVISION_HEADER_SHA256,header
  patch=(ROOT/'tools/net-tcp-priority/qualified/native13-property-source.patch').read_bytes()
  assert hashlib.sha256(patch).hexdigest()==PROPERTY_REVISION_PATCH_SHA256,'property revision transition changed'
  assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==[path]
@@ -347,6 +389,46 @@ def preceding_logging_property_source():
   subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
   subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
   return (work/path).read_bytes()
+# Releasing a memfd's writable-mapping claim (a LockFileEx lease that lives as
+# long as the writable shared mapping) changes three sources the OFD receipt
+# pins. Reverse only that exact transition to main's bytes at its baseline; the
+# original OFD receipt and every one of its hashes remain unchanged below.
+# This source qualification grants no supplier, controller or runtime approval.
+MEMFD_LEASE_QUALIFICATION='tools/net-tcp-priority/qualified/memfd-lease-source.json'
+MEMFD_LEASE_PATCH='tools/net-tcp-priority/qualified/memfd-lease-source.patch'
+MEMFD_LEASE_QUALIFICATION_SHA256 = 'f80baede63b053f6b4a7d845a94f83b31a6e45c8129746ca1a5b85cd902f9443'
+MEMFD_LEASE_BASELINE='e074b67b2f83ce9128c11713171329e9fbbf6739'
+MEMFD_LEASE_PATHS=['compat/posix/src/internal.h','compat/posix/src/memfd_seals.cc','compat/posix/src/mman.cc']
+def preceding_memfd_lease_sources(identity):
+ raw=(ROOT/MEMFD_LEASE_QUALIFICATION).read_bytes()
+ assert hashlib.sha256(raw).hexdigest()==MEMFD_LEASE_QUALIFICATION_SHA256,'memfd lease source qualification changed'
+ qualification=json.loads(raw)
+ assert qualification['baseline']==MEMFD_LEASE_BASELINE and qualification['native_runtime_approval'] is False
+ assert qualification['paths']==MEMFD_LEASE_PATHS
+ assert sorted(qualification['previous_sha256'])==sorted(qualification['source_sha256'])==sorted(MEMFD_LEASE_PATHS)
+ patch=(ROOT/MEMFD_LEASE_PATCH).read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==qualification['patch_sha256'],'memfd lease transition patch changed'
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==MEMFD_LEASE_PATHS
+ current={path:identity.get(path,(ROOT/path).read_bytes()) for path in MEMFD_LEASE_PATHS}
+ for path in MEMFD_LEASE_PATHS:
+  assert hashlib.sha256(current[path]).hexdigest()==qualification['source_sha256'][path],path
+ with tempfile.TemporaryDirectory(prefix='gesher-memfd-lease-qualification-') as temporary:
+  work=Path(temporary)
+  for path in MEMFD_LEASE_PATHS:
+   (work/path).parent.mkdir(parents=True,exist_ok=True)
+   (work/path).write_bytes(current[path])
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  previous={path:(work/path).read_bytes() for path in MEMFD_LEASE_PATHS}
+  # The reversed bytes are exactly the baseline's, and the transition applied
+  # forward to them reproduces every current byte.
+  for path in MEMFD_LEASE_PATHS:
+   assert hashlib.sha256(previous[path]).hexdigest()==qualification['previous_sha256'][path],'memfd lease reverse transition is not the baseline: '+path
+   assert previous[path]==subprocess.check_output(['git','-C',str(ROOT),'show',MEMFD_LEASE_BASELINE+':'+path]),'memfd lease reverse transition is not the baseline: '+path
+  subprocess.run(['git','apply','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  for path in MEMFD_LEASE_PATHS:assert (work/path).read_bytes()==current[path],'memfd lease transition does not reproduce: '+path
+ return previous
 # Bionic's independently reviewed memmem search changes only this include and
 # complete wrapper. Restore those exact bytes before applying the UNCHANGED
 # OFD qualification digest. Pin the new pure-search helper separately: no other
@@ -394,46 +476,203 @@ PIPE_POLL_ERROR_REPLACEMENTS = (
         if (!result) waiting_files = true;
 '''),
 )
-# Reverse only the reviewed bounded memrchr word-search delta to the exact
-# public main source before the unchanged OFD digest is checked. This admits
-# no other POSIX byte and grants no supplier, controller or runtime approval.
-MEMRCHR_BASE = 'e505ad227523aaca566d05b8af6e466495c819cc'
-MEMRCHR_SOURCE = 'compat/bionic/posix_bionic.cc'
-MEMRCHR_TRANSITION_SHA256 = 'c47d6b869fc5791a64badde4c0c2923ec91771ee1000cb0988533dfbf2cffe92'
-def preceding_memrchr_source(qualification):
- folder=ROOT/'tools/net-tcp-priority/qualified'
- raw=(folder/'memrchr-source.json').read_bytes()
- assert hashlib.sha256(raw).hexdigest()==MEMRCHR_TRANSITION_SHA256,'memrchr source transition changed'
- transition=json.loads(raw)
- assert set(transition)=={'baseline','baseline_policy_sha256','paths','before_sha256',
-                         'after_sha256','patch_sha256'},'memrchr transition schema changed'
- assert transition['baseline']==MEMRCHR_BASE,'memrchr baseline changed'
- paths=[MEMRCHR_SOURCE]
- assert transition['paths']==paths,'memrchr transition paths changed'
- assert sorted(transition['before_sha256'])==sorted(transition['after_sha256'])==paths,'memrchr endpoint paths changed'
- baseline_policy=subprocess.check_output(['git','-C',str(ROOT),'show',MEMRCHR_BASE+':tools/net-tcp-priority/test-selected-policy.py'])
- assert hashlib.sha256(baseline_policy).hexdigest()==transition['baseline_policy_sha256'],'memrchr baseline policy changed'
- patch=(folder/'memrchr-source.patch').read_bytes()
- assert hashlib.sha256(patch).hexdigest()==transition['patch_sha256'],'memrchr transition patch changed'
- assert [line for line in patch.splitlines() if line.startswith(b'diff --git ')]==[
-     ('diff --git a/'+MEMRCHR_SOURCE+' b/'+MEMRCHR_SOURCE).encode()],'memrchr patch paths changed'
- current=(ROOT/MEMRCHR_SOURCE).read_bytes()
- assert hashlib.sha256(current).hexdigest()==transition['after_sha256'][MEMRCHR_SOURCE],MEMRCHR_SOURCE
- baseline=subprocess.check_output(['git','-C',str(ROOT),'show',MEMRCHR_BASE+':'+MEMRCHR_SOURCE])
- assert hashlib.sha256(baseline).hexdigest()==transition['before_sha256'][MEMRCHR_SOURCE],MEMRCHR_SOURCE
- assert transition['before_sha256'][MEMRCHR_SOURCE]==qualification['source_sha256'][MEMRCHR_SOURCE],MEMRCHR_SOURCE
- assert current!=baseline,'empty memrchr transition'
- with tempfile.TemporaryDirectory(prefix='gesher-memrchr-qualification-') as temporary:
+# Reverse the reviewed AppContainer runtime changes into the previous proof.
+# Exact new files are checked before applying the patch; the earlier OFD
+# qualification retains all of its prior source, supplier, and fixture pins.
+APPCONTAINER_IDENTITY_PATCH_SHA256 = '4a0035f65b0c0f944e943749587e76ae688914126eb2f6064994f5cbf3d04688'
+APPCONTAINER_IDENTITY_SOURCE_SHA256 = {
+ 'compat/binder/binderd.cc': 'fbf2ca62efe037b081b7fa909806333fcea132cdbb8f165c2b69cb98d30a0aa7',
+ 'compat/elf/exec/exec_spawn.cc': 'ee56eb0552ee0a8c44af6a4419a2e959a303eaa409c151ea9fa0c55270896c71',
+ 'compat/posix/include/gesher/file_description.h': '32589a8dc7b361407599394bef286063ffc4e0113df027d1d385fcf735fd13a3',
+ 'compat/posix/include/gesher/system_properties.h': 'a414e1a7bca1f7974130c34d5103a0f94745b7aa02a9fd47e2de575fffaf8b8f',
+ 'compat/posix/posix.cmake': '7b14cd05697cdd9ccc2393a134a5ce4533d4fd5229411477d9450ed37bbc5ad5',
+ 'compat/posix/src/binder.cc': 'e291cce71b911b0b895ea0a98135349535bc41310b5ea2d845e2e2b1ea7694fd',
+ 'compat/posix/src/binder_wire.h': '17a3474e3d2052b298db14262bb3431c54bce1069aac9c3c78e749721e406af5',
+ 'compat/posix/src/dirent.cc': 'd94db11d3b7e0acb64485d6a44c00db1ee2c63c410b9e03830043ea3a3b5d844',
+ 'compat/posix/src/errno.cc': 'f2d2e94807fec9abd2e3785994f388538b1dee9abc49a4b2e574cdd594f89238',
+ 'compat/posix/src/fd.cc': '7d36077727504db9bec6c50b40a6bebcc3eabdf5abe32db2de4d4cb58082fcb9',
+ 'compat/posix/src/fsops.cc': '6b300c96257ca2bc13282e7d61e53540c99e42a4208e8d2b825a87b7415ce3f0',
+ 'compat/posix/src/internal.h': '03fa4ffe63cdac828282eef0a0287f8bdb9bef63a9d3e1933e78f8bf323886a4',
+ 'compat/posix/src/ofd.cc': '417e44b782ec902e8b1ab1fbd04e5fa56a0bd630716fdd0a717d20d818b56339',
+ 'compat/posix/src/ofd_internal.h': '52f1194da63047f93dca5f4bb33b859606a87fcc2f02d1fedeac2ca0918890a1',
+ 'compat/posix/src/path.cc': '2e743cb4b82cbfde27fbf4f560fa05b63ee6dd3c74f66eee8e4028d4a9c6ce47',
+ 'compat/posix/src/pipe_io.cc': '165dd14145d74fbb59197f08940babcfeb9c35a77e92499b9f2eb7f30040d136',
+ 'compat/posix/src/procfs.cc': 'cfcf43fefc64e8df295890babdb190231d2538a436adaf0dee6195b97ce9c098',
+ 'compat/posix/src/record_lock_descriptors.cc': 'c8bea59e8b345921e4f104ebac82c80c3c9633bb9838754baa42ecb8af5e9003',
+ 'compat/posix/src/record_lock_descriptors.h': '915a45d8232f44ae07d1cfefe9d0b9c128253e6b16cc6f9fef1e185fd52d6e63',
+ 'compat/posix/src/record_lock_duplicate.cc': '563bc13b88b61ce80de4c3370849c843c316087039e98f12ec278ac0b49cfe4f',
+ 'compat/posix/src/record_lock_operation.cc': '5a61fd0f2c6dcd3204205cbbc35fb125efea21b155530816d9a0204e974d079f',
+ 'compat/posix/src/record_lock_operation.h': '90634149c714c0c0f8ac0e7e2af46a91f750981456ff90ac473243e8c661020a',
+ 'compat/posix/src/sqlite_path.cc': '793968fbd0e9d3002568a6da6f2ae2ec082bdb048d1d32ca3aa3f9496dab87fe',
+ 'compat/posix/src/stat.cc': '6c8fa46e19f29f7d9e769ccdddcbcb7d0c41743bf9e45f25ae687b31c2d39c2c',
+ 'compat/posix/src/system.cc': '4eb4ccdda9ffeece5928b3c8dfa08762eaa287ab43a995bf1c717baa2c56bdde',
+ 'compat/posix/src/system_properties.cc': '92ea128ca24e91d708048d0f1d7076c09217e17df03be6c7dd5f4e9027f9ff9b',
+ 'compat/posix/src/unistd.cc': 'dc7df6d36c8999eb3b53b3db1e6870e71f3021f52e18dd57ea037fca3cee33b7',
+ 'compat/posix/src/unix_rights.cc': 'bebbed7c86f31c8d2ad94a8a338891b9414bf2fe9e4ce55d6cb27b2e3eea4e94',
+ 'tests/native/ofd_transfer_host_test.cc.in': '7c722882ae605f2226bf3d223b548376fc0fd1573f82a6c7fc94cf64751fd4e4',
+ 'tools/test_ofd_transfer_contracts.py': '6a0515f2f8ccad82c7cd8a1e1bceb25474af46db5d6ab2894441f7f644eaa545',
+ 'tools/test_revocable_file_contracts.py': '7a47c95932e421deecf31456aee22eb3358a713550eb57f6a39cb837c4d37019',
+}
+
+def preceding_appcontainer_identity_sources(netlink):
+ patch=(ROOT/'tools/net-tcp-priority/qualified/appcontainer-identity-source.patch').read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==APPCONTAINER_IDENTITY_PATCH_SHA256,'AppContainer identity transition changed'
+ paths=list(APPCONTAINER_IDENTITY_SOURCE_SHA256)
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths
+ with tempfile.TemporaryDirectory(prefix='gesher-identity-qualification-') as temporary:
   work=Path(temporary)
-  (work/MEMRCHR_SOURCE).parent.mkdir(parents=True)
-  (work/MEMRCHR_SOURCE).write_bytes(current)
-  subprocess.run(['git','apply','--reverse','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
-  subprocess.run(['git','apply','--reverse','-'],input=patch,cwd=work,check=True,capture_output=True)
-  assert (work/MEMRCHR_SOURCE).read_bytes()==baseline,'memrchr reverse endpoint'
-  subprocess.run(['git','apply','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
-  subprocess.run(['git','apply','-'],input=patch,cwd=work,check=True,capture_output=True)
-  assert (work/MEMRCHR_SOURCE).read_bytes()==current,'memrchr forward endpoint'
- return baseline
+  for path,digest in APPCONTAINER_IDENTITY_SOURCE_SHA256.items():
+   source=netlink.get(path,(ROOT/path).read_bytes())
+   # שכבת map_files של procfs.cc (גל 6, פריט 11) מונחת מעל שכבת הזהות הזאת: היא מתהפכת
+   # קודם, כדי לחזור לבתים שהגיבוב של שכבת הזהות מאמת.
+   if path=='compat/posix/src/procfs.cc':source=preceding_procfs_source(source)
+   assert hashlib.sha256(source).hexdigest()==digest,path
+   (work/path).parent.mkdir(parents=True,exist_ok=True)
+   (work/path).write_bytes(source)
+  reverse=['git','-c','core.autocrlf=false','apply','--reverse','--unidiff-zero']
+  subprocess.run([*reverse,'--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run([*reverse,'-'],input=patch,cwd=work,check=True,capture_output=True)
+  return {path:(work/path).read_bytes() for path in paths}
+
+NETLINK_QUALIFICATION_SHA256 = '991c2ab3bf8c8e887ab07e0084f261b1ed24a2af828c94041ad778ea70a56cee'
+
+def preceding_netlink_sources():
+ folder=ROOT/'tools/net-tcp-priority/qualified'
+ raw=(folder/'netlink-route-source.json').read_bytes()
+ assert hashlib.sha256(raw).hexdigest()==NETLINK_QUALIFICATION_SHA256,'NETLINK source qualification changed'
+ qualification=json.loads(raw)
+ patch=(folder/'netlink-route-source.patch').read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==qualification['patch_sha256'],'NETLINK transition patch changed'
+ sources=qualification['source_sha256']
+ paths=qualification['paths']
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths
+ with tempfile.TemporaryDirectory(prefix='gesher-netlink-qualification-') as temporary:
+  work=Path(temporary)
+  for path,digest in sources.items():
+   source=(ROOT/path).read_bytes()
+   # שכבת #234 (child-cpu-accounting) מונחת מעל שכבת netlink על posix.cmake: מתהפכת קודם.
+   if path=='compat/posix/posix.cmake':source=preceding_child_cpu_sources()[path]
+   assert hashlib.sha256(source).hexdigest()==digest,path
+   if path in paths:
+    (work/path).parent.mkdir(parents=True,exist_ok=True)
+    (work/path).write_bytes(source)
+  reverse=['git','-c','core.autocrlf=false','apply','--reverse','--unidiff-zero']
+  subprocess.run([*reverse,'--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run([*reverse,'-'],input=patch,cwd=work,check=True,capture_output=True)
+  return {path:(work/path).read_bytes() for path in paths}
+
+# שכבות מוערמות על העץ המשולב של ענף המוצר (#337 ואילך). כל שכבה היא ההפרש בין הקבצים ש-PR אחד משנה, במצבם לפני ה-PR
+# (ראש הענף הקודם בערימה), לבין מצבם אחריו בעץ המשולב: qualified/<שם>-source.patch ו-qualified/<שם>-source.json.
+# מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
+# זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
+STACKED_LAYER_PINS={
+ 'child-cpu-accounting':'b9b3d607b67cfa2dc794ee0953c4956630aa7b6bd59d3382c02a9ad5f4010b92',
+ 'snprintf-bounds':'11e5279bd16215f09da52fe05224435e65699bce1a6fbd0794342dee4b3b6c9c',
+ 'stdio-scan':'674e24d5f73d8b485e20157a9fb309d7688b60797d918d73e7cd3ade95a7dbe7',
+ 'stdio-line':'166869e5c2ed20f435dc08fbebbed504de3fa209be1f1d2d6d1cfbdf276652f1',
+}
+def preceding_qualified_layer(name,current):
+ folder=ROOT/'tools/net-tcp-priority/qualified'
+ raw=(folder/(name+'-source.json')).read_bytes()
+ assert hashlib.sha256(raw).hexdigest()==STACKED_LAYER_PINS[name],name+' source qualification changed'
+ qualification=json.loads(raw)
+ assert set(qualification)=={'native_runtime_approval','patch_sha256','paths','previous_sha256','source_sha256'},name+' qualification schema changed'
+ assert qualification['native_runtime_approval'] is False,name+' invented runtime approval'
+ paths=qualification['paths']
+ assert list(qualification['source_sha256'])==list(qualification['previous_sha256'])==paths,name+' endpoint paths changed'
+ patch=(folder/(name+'-source.patch')).read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==qualification['patch_sha256'],name+' transition patch changed'
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths,name+' patch paths changed'
+ source={path:current.get(path,(ROOT/path).read_bytes()) for path in paths}
+ for path in paths:
+  assert hashlib.sha256(source[path]).hexdigest()==qualification['source_sha256'][path],path
+ with tempfile.TemporaryDirectory(prefix='gesher-stacked-layer-') as temporary:
+  work=Path(temporary)
+  for path in paths:
+   (work/path).parent.mkdir(parents=True,exist_ok=True)
+   (work/path).write_bytes(source[path])
+  apply=['git','-c','core.autocrlf=false','apply']
+  subprocess.run([*apply,'--reverse','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run([*apply,'--reverse','-'],input=patch,cwd=work,check=True,capture_output=True)
+  previous={path:(work/path).read_bytes() for path in paths}
+  for path in paths:
+   assert previous[path]!=source[path] and hashlib.sha256(previous[path]).hexdigest()==qualification['previous_sha256'][path],(name,path)
+  subprocess.run([*apply,'--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run([*apply,'-'],input=patch,cwd=work,check=True,capture_output=True)
+  assert all((work/path).read_bytes()==source[path] for path in paths),name+' forward reconstruction changed'
+ return previous
+def stacked_layer_controls(stack,controls):
+ # קבלה מחדש של גיבוב המקור לא מצדיקה בייטים אחרים: מחליפים שורה אחת בבייטים שהשכבה מקבלת בפועל מהשכבות החדשות
+ # ממנה, מחשבים מחדש את הקבלה ואת הנעיצה שלה, וההחלה ההפוכה או גיבוב הקצה הקודם חייבים לדחות.
+ from unittest.mock import patch
+ original=Path.read_bytes
+ folder=ROOT/'tools/net-tcp-priority/qualified'
+ received={};current={}
+ for name in stack:
+  received[name]={path:current.get(path,original(ROOT/path)) for path in json.loads(original(folder/(name+'-source.json')))['paths']}
+  current.update(preceding_qualified_layer(name,current))
+ count=0
+ for name in stack:
+  receipt=folder/(name+'-source.json')
+  for path,before,after in controls.get(name,()):
+   source=received[name][path]
+   assert before in source,(name,path,before)
+   mutated=source.replace(before,after,1)
+   changed=json.loads(original(receipt));changed['source_sha256'][path]=hashlib.sha256(mutated).hexdigest()
+   raw=(json.dumps(changed,indent=2,sort_keys=True)+'\n').encode()
+   reads=lambda target,raw=raw,receipt=receipt:raw if target==receipt else original(target)
+   rejected=None
+   with patch.object(Path,'read_bytes',reads),patch.dict(STACKED_LAYER_PINS,{name:hashlib.sha256(raw).hexdigest()}):
+    try:preceding_qualified_layer(name,{**received[name],path:mutated})
+    except (AssertionError,subprocess.CalledProcessError) as error:rejected=error
+   assert rejected is not None,'repinned stacked-layer mutation accepted: '+name+' '+path
+   message=str(rejected)
+   assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=path,(name,path,message)
+   count+=1
+ return count
+# שכבות ה-stdio, מהחדשה (שמתהפכת ראשונה) לישנה. הן מחזירות את קבצי stdio לבייטים שהשכבה של PR73 (shared-stdio)
+# ושל קבלת ה-OFD מצפות להם, ולכן הן נכנסות לפני שני אלה.
+STDIO_STACK=('snprintf-bounds','stdio-scan','stdio-line')
+STDIO_STACK_CONTROLS={
+ 'snprintf-bounds':[
+  ('compat/bionic/stdio_bionic.cc',b'return bytes.size() + omitted;',b'return bytes.size();'),
+  ('compat/bionic/stdio_bionic.cc',b'size_t kept = count < Remaining() ? count : Remaining();',b'size_t kept = count;'),
+  ('compat/bionic/stdio_bionic.cc',b'out->bytes.resize(offset + kept);',b'out->bytes.resize(offset);'),
+  ('compat/bionic/stdio_bionic.cc',b'if (!valid) return -1;\n  if (n != 0) {',b'if (!valid) { if (n) buf[0] = 0; return -1; }\n  if (n != 0) {'),
+  # מעצב לא מוגבל שאינו חלק מהשכבה נשמר בגיבוב של הקצה הקודם.
+  ('compat/bionic/stdio_bionic.cc',b'std::memcpy(buf, s.c_str(), s.size() + 1);\n  return static_cast<int>(s.size());\n}\nint BIONIC_SYSV gesher_bionic_vfprintf',b'std::memcpy(buf, s.c_str(), s.size());\n  return static_cast<int>(s.size());\n}\nint BIONIC_SYSV gesher_bionic_vfprintf'),
+ ],
+ 'stdio-scan':[
+  ('compat/posix/src/stdio_output.cc',b'thread_local State* scanning_stream = nullptr;',b'State* scanning_stream = nullptr;'),
+  ('compat/posix/src/stdio_output.cc',b'scanning_stream->stream == stream && scanning_stream->live',b'true'),
+  ('compat/posix/src/stdio_output.cc',b'scanning_stream = static_cast<ScanScope*>(raw)->previous_;',b'scanning_stream = nullptr;'),
+  ('compat/posix/src/stdio_output.cc',b'  int fd = -1;',b'  int fd = 0;'),
+ ],
+ 'stdio-line':[
+  ('compat/bionic/stdio_bionic.cc',b'line != nullptr && n != nullptr && Orient(fp, -1)',b'Orient(fp, -1)'),
+  ('compat/posix/include/gesher/stdio.h',b'int delimiter, FILE* stream,\n                      bool unlocked = false);',b'int delimiter, FILE* stream,\n                      bool unlocked = true);'),
+  ('compat/posix/src/misc.cc',b'gesher::stdio::ReadDelimited(lineptr, n, delim, stream)',b'gesher::stdio::ReadDelimited(lineptr, n, 0, stream)'),
+  ('compat/posix/src/stdio_output.cc',b'"gesher_stdio_delimited_v1"',b'"gesher_stdio_delimited_v2"'),
+  ('compat/posix/src/stdio_stream_buffer.h',b'static_cast<unsigned char>(delimiter), span.size)',b'0, span.size)'),
+ ],
+}
+def preceding_stdio_sources():
+ current={}
+ for name in STDIO_STACK:current.update(preceding_qualified_layer(name,current))
+ return current
+# #234 (זמן CPU של תהליכי ילד) משנה שלושה קבצים נעוצים: posix.cmake (נעוץ בשכבת netlink, בשכבת הזהות ובקבלת ה-OFD) ו-
+# process_bionic.cc ו-libcore/process.cc (נעוצים בקבלת ה-OFD). השכבה מתהפכת ראשונה: ב-preceding_netlink_sources ל-posix.cmake,
+# וב-preceding_ofd_sources לשני האחרים (מקדימה את כל הדיקטים, ולכן הגרסה של netlink ל-posix.cmake גוברת עליה שם).
+CHILD_CPU_LAYER='child-cpu-accounting'
+CHILD_CPU_CONTROLS={
+ CHILD_CPU_LAYER:[
+  ('compat/posix/posix.cmake',b'-Wl,-u,gesher_child_usage_owner_anchor_v1',b'-Wl,-u,gesher_child_usage_owner_anchor_v0'),
+  ('compat/bionic/process_bionic.cc',b'if (!consumed) child_usage::AbandonReaped(child.usage_token);',b'if (consumed) child_usage::AbandonReaped(child.usage_token);'),
+  ('compat/bionic/process_bionic.cc',b'if (child.usage_token != 0) child_usage::Forget(child.usage_token);',b'if (child.usage_token != 0) {}'),
+  ('compat/libcore/process.cc',b'gesher::child_usage::MarkUnavailable(usage_error);',b'(void)usage_error;'),
+ ],
+}
+def preceding_child_cpu_sources():return preceding_qualified_layer(CHILD_CPU_LAYER,{})
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -446,20 +685,26 @@ def preceding_ofd_sources():
         'compat/posix/src/system.cc','compat/posix/src/winsock.cc']
  assert qualification['paths']==paths
  assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths
- shared_stdio=preceding_shared_stdio_sources(qualification)
+ netlink=preceding_netlink_sources()
+ # שכבות ה-stdio המוערמות מתהפכות לפני שכבת PR73 (shared-stdio) וקבלת ה-OFD, שמקבלות אותן דרך identity.
+ identity={**preceding_child_cpu_sources(),**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources()}
+ memfd_lease=preceding_memfd_lease_sources(identity)
+ shared_stdio=preceding_shared_stdio_sources(qualification,identity)
+ assert memfd_lease.keys().isdisjoint(shared_stdio),'source qualifications overlap'
+ preceding={**memfd_lease,**shared_stdio}
  for path,digest in qualification['source_sha256'].items():
-  actual=shared_stdio[path] if path in shared_stdio else (ROOT/path).read_bytes()
-  if path=='compat/posix/src/system_properties.cc':actual=preceding_logging_property_source()
+  actual=preceding[path] if path in preceding else identity.get(path,(ROOT/path).read_bytes())
+  if path=='compat/posix/src/system_properties.cc':actual=preceding_logging_property_source(identity.get(path,(ROOT/path).read_bytes()), identity['compat/posix/include/gesher/system_properties.h'])
   if path=='compat/bionic/shim.cc':actual=preceding_memmem_source(actual)
-  if path==MEMRCHR_SOURCE:actual=preceding_memrchr_source(qualification)
   assert hashlib.sha256(actual).hexdigest()==digest,path
  with tempfile.TemporaryDirectory(prefix='gesher-ofd-qualification-') as temporary:
   work=Path(temporary)
   for path in paths:
    (work/path).parent.mkdir(parents=True,exist_ok=True)
-   (work/path).write_bytes((ROOT/path).read_bytes())
-  subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
-  subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+   (work/path).write_bytes(identity.get(path,(ROOT/path).read_bytes()))
+  reverse=['git','-c','core.autocrlf=false','apply','--reverse','--unidiff-zero']
+  subprocess.run([*reverse,'--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run([*reverse,'-'],input=patch,cwd=work,check=True,capture_output=True)
   previous={path:(work/path).read_bytes() for path in paths}
  def function(source,marker):
   assert source.count(marker)==1,marker
@@ -473,7 +718,7 @@ def preceding_ofd_sources():
    'compat/posix/src/fd.cc':[b'bool Remove(',b'void Insert(',b'bool ReplaceSocket(',b'bool LookupSocket(',b'static int PollFdsImpl('],
    'compat/posix/src/system.cc':[b'bool SocketIo('],
  }.items():
-  current=(ROOT/path).read_bytes()
+  current=netlink.get(path,(ROOT/path).read_bytes())
   for marker in markers:
    actual=function(current,marker);expected=function(previous[path],marker)
    if marker==b'static int PollFdsImpl(':
@@ -481,7 +726,33 @@ def preceding_ofd_sources():
      assert actual.count(after)==expected.count(before)==1,(path,marker)
      actual=actual.replace(after,before,1)
    assert actual==expected,(path,marker)
- return previous
+ return {**netlink,**previous}
+# Guest fork (ADR 0092) registers two fd.cc locks and one winsock.cc lock in
+# its fork set. Each file's one exact addition at its end, and nothing else, is
+# removed before the reviewed hunks and every byte check below run on the result.
+FORK_LOCK_ADDITIONS={
+ 'compat/posix/src/fd.cc':(b'''
+// The fork set (gesher/fork.h); absent where a host test compiles this file alone.
+#if __has_include(<gesher/fork.h>)
+#include <gesher/fork.h>
+#endif
+#ifdef GESHER_FORK_LOCK
+// fork (gesher/fork.h): the socket table and descriptor waiters.
+GESHER_FORK_LOCK(gesher::kForkOrderDescriptors, std::mutex, gesher::table_mutex);
+GESHER_FORK_LOCK(gesher::kForkOrderLeaf, std::mutex, waiters_mutex);
+#endif
+''',),
+ 'compat/posix/src/winsock.cc':(b'''
+// The fork set (gesher/fork.h); absent where a host test compiles this file alone.
+#if __has_include(<gesher/fork.h>)
+#include <gesher/fork.h>
+#endif
+#ifdef GESHER_FORK_LOCK
+// fork (gesher/fork.h): the local IPv4 address cache recvmsg's IP_PKTINFO reads.
+GESHER_FORK_LOCK(gesher::kForkOrderLeaf, std::mutex, gesher::ws::LocalAddressCache().mutex);
+#endif
+''',),
+}
 # AF_UNIX credentials and descriptor passing (ADR 0088) and memfd seals change
 # these selected sources after REVIEWED_CHECKPOINT, a commit on main. The
 # pinned REVIEWED_PATCH lists each changed line as an exact hunk at its line in
@@ -490,7 +761,7 @@ def preceding_ofd_sources():
 # checkpoint's bytes. Any other change fails here as before.
 REVIEWED_CHECKPOINT='7a45c2468c270bfe68ee5f854aa9d4feaf2208b3'
 REVIEWED_PATCH='tools/net-tcp-priority/reviewed-adr0088-memfd-seals.json'
-REVIEWED_PATCH_SHA256='5fe00fbb94e27fe5d5b5fe29e035b28f4ab3c3a2ac7fe0318ba3918e325d2433'
+REVIEWED_PATCH_SHA256='f0fcb230be821d4e930120bcd0efa9339e1bada4a678a588bf5a2fd7986d0e65'
 def reviewed(path,actual):
  raw=(ROOT/REVIEWED_PATCH).read_bytes()
  assert hashlib.sha256(raw).hexdigest()==REVIEWED_PATCH_SHA256,REVIEWED_PATCH
@@ -516,10 +787,66 @@ NDK_ARCHIVE_SHARING={
   b"archive = Path('tcp-ndk-archive/android-ndk-r27c-linux.zip')\narchive.parent.mkdir(exist_ok=True)\n",
   b"# Shares native2's publisher-archive cache entry (same path and key), so one copy is kept.\narchive = Path('dns-ndk.zip')\n"),
 }
+# The independently reviewed TSF repair gives output-size queries their own
+# metadata-only file objects. Reverse only its exact two-file transition before
+# every original controller/fixture comparison below. The qualified TCP copy,
+# suppliers, deadlines and approval receipts remain unchanged; this is source
+# identity qualification, not proof of Windows execution or runtime approval.
+TSF_METADATA_BASE='3b2eaca95b5ddd9cee3c3db4e430460e512eb355'
+TSF_METADATA_FEATURE_HEAD='8d955bd7b6ec85b84fa31f7df685197ddb963276'
+TSF_METADATA_QUALIFICATION_SHA256='b6f40f75fa20ebfd9e47473c2cd2a2d5dfe697dd4b01e50d2c04f925545d6e22'
+TSF_METADATA_PATHS=('tools/windows4/TsfJobSupervisor.cs','tools/windows4/test-tsf-job-supervisor.ps1')
+TSF_METADATA_ADDITIONAL_SOURCE='tools/windows4/TsfOutputMetadataChecks.cs'
+def preceding_tsf_metadata_sources():
+ folder=ROOT/'tools/net-tcp-priority/qualified'
+ raw=(folder/'tsf-output-metadata-source.json').read_bytes()
+ assert hashlib.sha256(raw).hexdigest()==TSF_METADATA_QUALIFICATION_SHA256,'TSF metadata qualification changed'
+ transition=json.loads(raw)
+ assert set(transition)=={'baseline','feature_head','baseline_policy_sha256','paths',
+                         'before_sha256','after_sha256','additional_sources','patch_sha256'},'TSF metadata schema changed'
+ assert transition['baseline']==TSF_METADATA_BASE,'TSF metadata baseline changed'
+ assert transition['feature_head']==TSF_METADATA_FEATURE_HEAD,'TSF metadata feature checkpoint changed'
+ paths=list(TSF_METADATA_PATHS)
+ assert transition['paths']==paths,'TSF metadata paths changed'
+ assert sorted(transition['before_sha256'])==sorted(transition['after_sha256'])==paths,'TSF metadata endpoint paths changed'
+ assert list(transition['additional_sources'])==[TSF_METADATA_ADDITIONAL_SOURCE],'TSF metadata additional paths changed'
+ baseline_policy=subprocess.check_output(['git','-C',str(ROOT),'show',TSF_METADATA_BASE+':tools/net-tcp-priority/test-selected-policy.py'])
+ assert hashlib.sha256(baseline_policy).hexdigest()==transition['baseline_policy_sha256'],'TSF metadata baseline policy changed'
+ additional=(ROOT/TSF_METADATA_ADDITIONAL_SOURCE).read_bytes()
+ assert hashlib.sha256(additional).hexdigest()==transition['additional_sources'][TSF_METADATA_ADDITIONAL_SOURCE],TSF_METADATA_ADDITIONAL_SOURCE
+ published=subprocess.check_output(['git','-C',str(ROOT),'show',TSF_METADATA_FEATURE_HEAD+':'+TSF_METADATA_ADDITIONAL_SOURCE])
+ assert additional==published,'TSF metadata additional source endpoint'
+ patch=(folder/'tsf-output-metadata-source.patch').read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==transition['patch_sha256'],'TSF metadata patch changed'
+ assert [line for line in patch.splitlines() if line.startswith(b'diff --git ')]==[
+     ('diff --git a/'+path+' b/'+path).encode() for path in paths],'TSF metadata patch paths changed'
+ current={};baseline={}
+ for path in paths:
+  current[path]=(ROOT/path).read_bytes()
+  assert hashlib.sha256(current[path]).hexdigest()==transition['after_sha256'][path],path
+  baseline[path]=subprocess.check_output(['git','-C',str(ROOT),'show',TSF_METADATA_BASE+':'+path])
+  assert hashlib.sha256(baseline[path]).hexdigest()==transition['before_sha256'][path],path
+  assert current[path]!=baseline[path],('empty TSF metadata transition',path)
+ with tempfile.TemporaryDirectory(prefix='gesher-tsf-metadata-qualification-') as temporary:
+  work=Path(temporary)
+  for path in paths:
+   (work/path).parent.mkdir(parents=True,exist_ok=True)
+   (work/path).write_bytes(current[path])
+  subprocess.run(['git','apply','--reverse','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--reverse','-'],input=patch,cwd=work,check=True,capture_output=True)
+  for path in paths:
+   assert (work/path).read_bytes()==baseline[path],('TSF metadata reverse endpoint',path)
+  subprocess.run(['git','apply','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','-'],input=patch,cwd=work,check=True,capture_output=True)
+  for path in paths:
+   assert (work/path).read_bytes()==current[path],('TSF metadata forward endpoint',path)
+ return baseline
+
 REVIEWED_PATHS=('compat/posix/src/fd.cc','compat/posix/src/socket.cc','compat/posix/src/socket_internal.h','compat/posix/src/system.cc','compat/posix/src/winsock.cc')
 def old(path):return subprocess.check_output(['git','-C',str(ROOT),'show',BASE+':'+path])
 def check():
  preceding=preceding_ofd_sources()
+ preceding.update(preceding_tsf_metadata_sources())
  assert hashlib.sha256((ROOT/OWNER_THREAD_DIAGNOSTIC_PATH).read_bytes()).hexdigest()==OWNER_THREAD_DIAGNOSTIC_SHA256,OWNER_THREAD_DIAGNOSTIC_PATH
  assert hashlib.sha256((ROOT/FD_POLL_SCRATCH_HEADER).read_bytes()).hexdigest()==FD_POLL_SCRATCH_SHA256,FD_POLL_SCRATCH_HEADER
  paths=subprocess.check_output(['git','-C',str(ROOT),'diff','1745e99d7f2849ba81784545e07d60cb2b7800c3^','1745e99d7f2849ba81784545e07d60cb2b7800c3','--name-only'],text=True).splitlines()
@@ -531,6 +858,9 @@ def check():
          CONTROL_BASE if path=='tools/windows4/test-tsf-job-supervisor.ps1' else BASE)
   expected=subprocess.check_output(['git','-C',str(ROOT),'show',epoch+':'+path])
   actual=preceding.get(path,(ROOT/path).read_bytes())
+  for addition in FORK_LOCK_ADDITIONS.get(path,()):
+   assert actual.count(addition)==1 and actual.endswith(addition),path
+   actual=actual[:-len(addition)]
   if path=='compat/posix/src/winsock.cc':
    assert actual.count(TCP_PRIORITY_WAKE_AFTER)==1 and TCP_PRIORITY_WAKE_BEFORE not in actual,path
    actual=actual.replace(TCP_PRIORITY_WAKE_AFTER,TCP_PRIORITY_WAKE_BEFORE,1)
@@ -624,15 +954,18 @@ def check():
  assert pin['ordered_patch_sha256']=={'minimum-detached-retirement.patch':'ebc5aac990c6ec075431d0c25a9b74ecadc0940da1bdad9503f358d4fe3431ad','minimum-noattach-join.patch':'c4f47903af720542a584fa743932316d86c45683da70a4c8620d7a71d3eb7f96'}
  for name,digest in pin['ordered_patch_sha256'].items():assert hashlib.sha256((ROOT/'tools/host-pthread-authority'/name).read_bytes()).hexdigest()==digest
  for path in ['tools/net-tcp-priority/manifest.py','tools/host-pthread-authority/minimum_receipt.py']:ast.parse((ROOT/path).read_text(encoding='utf-8'))
- print('TCP_SELECTED_POLICY_PASS exact_OFD_stdio_pipe_transition exact_property_revision_transition reviewed_pipe_control_errors reviewed_process_lifetime_socket_registry reviewed_outer_poll_scratch_exact reviewed_priority_wake_confirmation_only original_socket_ownership_and_native_poll=EXACT original_product3 reviewed_nested_epoll_fd reviewed_device_lookup_and_stream_retirement_only reviewed_sendmsg_control reviewed_statvfs_affinity_file_advice_allocation_writev_and_memfd_only reviewed_fcntl_argument_selection_only canonical_Recv originalworkflow other_fixture_assertions_deadlines=EXACT reviewed_select_and_calibrated_owner_census controller_execution_tail original_import_NDK_build_roles=EXACT new_two_supplier_DAG=BOUNDED source12_patch2_exact native_processes_started=0')
+ print('TCP_SELECTED_POLICY_PASS exact_OFD_stdio_pipe_transition exact_property_revision_transition exact_gles_property_transition exact_memfd_lease_transition reviewed_pipe_control_errors reviewed_process_lifetime_socket_registry reviewed_outer_poll_scratch_exact reviewed_priority_wake_confirmation_only original_socket_ownership_and_native_poll=EXACT original_product3 reviewed_nested_epoll_fd reviewed_device_lookup_and_stream_retirement_only reviewed_sendmsg_control reviewed_statvfs_affinity_file_advice_allocation_writev_and_memfd_only reviewed_fcntl_argument_selection_only canonical_Recv originalworkflow other_fixture_assertions_deadlines=EXACT reviewed_select_and_calibrated_owner_census controller_execution_tail original_import_NDK_build_roles=EXACT new_two_supplier_DAG=BOUNDED source12_patch2_exact native_processes_started=0')
 def transition_negative_controls():
  from unittest.mock import patch
  original=Path.read_bytes
  cases=[
+  ('compat/posix/src/netlink.cc',b'request_link && !binder_endpoint::MayInspectNetlink()',b'false'),
+  ('compat/binder/binderd.cc',b'client->role == peer::Role::kSystemServer',b'true'),
   ('compat/posix/src/fd.cc',b'--state->description->descriptor_refs == 0',b'--state->description->descriptor_refs == 1'),
   ('compat/posix/src/fd.cc',b'return TransferPipe(snapshot, bytes, count, false);',b'return 0;'),
   ('compat/posix/src/system.cc',b'gesher::ws::RecvOwned(state.socket,',b'gesher::ws::SendOwned(state.socket,'),
   ('compat/posix/src/pipe_io.cc',b'if (!count) return 0;',b'if (!count) return 1;'),
+  ('compat/posix/src/pipe_io.cc',b'TokenIsAppContainer',b'TokenElevation'),
   ('compat/posix/src/ofd.cc',b'InterlockedCompareExchange(&shared->flags,',b'InterlockedExchange(&shared->flags,'),
   ('compat/elf/exec/shell_execute.inc',b'gesher::ReadPipeDescriptionInterruptible(description, value, 1, interrupted)',b'gesher::ReadFileDescription(description, value, 1)'),
   ('tools/net-tcp-priority/qualified/ofd-stream-source.patch',b'@@',b'@x'),
@@ -650,6 +983,9 @@ def transition_negative_controls():
   ('compat/posix/src/system_properties.cc',b'SetWideEnvironment(L"GESHER_PROPERTY_ROOT", root.c_str())',b'_wputenv_s(L"GESHER_PROPERTY_ROOT", root.c_str())'),
   ('compat/posix/include/gesher/system_properties.h',b'uint32_t generation = 0;',b'uint64_t generation = 0;'),
   ('tools/net-tcp-priority/qualified/native13-property-source.patch',b'@@',b'@x'),
+  # #421's build.prop filter admits its exact reviewed delta only.
+  ('compat/posix/src/system_properties.cc',b'if (!ServedBuildProperty(key, value)) continue;',b'if (!ServedBuildProperty(key, value)) {}'),
+  (GLES_PROPERTY_PATCH,b'@@',b'@x'),
   # The memmem normalization admits its exact reviewed delta only. The old
   # whole-file digest must still reject any unrelated shim change afterwards.
   ('compat/bionic/shim.cc',b'size_t n = std::strlen(s) + 1;',b'size_t n = std::strlen(s) + 2;'),
@@ -657,23 +993,82 @@ def transition_negative_controls():
   ('compat/bionic/shim.cc',b'#include "memmem_search.h"\n',b''),
   ('compat/bionic/shim.cc',b'#include "memmem_search.h"\n',b'#include "memmem_search.h"\n#include "memmem_search.h"\n'),
   (MEMMEM_HEADER,b'if (needle_size == 0) return haystack_data;',b'if (needle_size == 0) return nullptr;'),
+  # The memfd lease transition admits its exact reviewed delta only: the
+  # signature, the seal's exclusive lease probe, the lease's hand-off to split
+  # views, and the pinned reverse transition itself.
+  ('compat/posix/src/internal.h',b'std::shared_ptr<void>* write_lease);',b'std::shared_ptr<void>* lease);'),
+  ('compat/posix/src/memfd_seals.cc',b'LockByte(file, kLeaseByte, true, false)',b'LockByte(file, kLeaseByte, false, false)'),
+  ('compat/posix/src/memfd_seals.cc',b'constexpr int kLockAttempts = 5000;',b'constexpr int kLockAttempts = 50;'),
+  ('compat/posix/src/mman.cc',b'r.write_lease = view.write_lease;',b'r.write_lease.reset();'),
+  ('compat/posix/src/mman.cc',b'if (it->second.kind == Kind::kView) it->second.write_lease = write_lease;',b'if (it->second.kind == Kind::kView) {}'),
+  (MEMFD_LEASE_PATCH,b'@@',b'@x'),
+  (MEMFD_LEASE_PATCH,b'+constexpr int kLockAttempts = 5000;',b'+constexpr int kLockAttempts = 50;'),
+  # שכבת stdio-line (#337): כל קובץ שהשכבה נועלת, והקבלה והפאץ' שלה.
+  *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
+  ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת child-cpu-accounting (#234).
+  *[(path,before,after) for path,before,after in CHILD_CPU_CONTROLS[CHILD_CPU_LAYER]],
+  ('tools/net-tcp-priority/qualified/child-cpu-accounting-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/child-cpu-accounting-source.patch',b'@@',b'@x'),
+  # שכבת snprintf-bounds (#370).
+  ('tools/net-tcp-priority/qualified/snprintf-bounds-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/snprintf-bounds-source.patch',b'@@',b'@x'),
+  # שכבת stdio-scan (#352).
+  ('tools/net-tcp-priority/qualified/stdio-scan-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/stdio-scan-source.patch',b'@@',b'@x'),
  ]
+ def memfd_lease_repin(name,data):
+  # Refresh only the receipt's digest of the mutated file (and the receipt's
+  # own pin); the reverse transition stays the reviewed one.
+  qualification=json.loads(original(ROOT/MEMFD_LEASE_QUALIFICATION))
+  if name==MEMFD_LEASE_PATCH:qualification['patch_sha256']=hashlib.sha256(data).hexdigest()
+  else:qualification['source_sha256'][name]=hashlib.sha256(data).hexdigest()
+  return (json.dumps(qualification,indent=2)+'\n').encode()
+ repinned_memfd_lease=0
+ # A lease path that the AppContainer identity transition also reverses (internal.h) is mutated in the
+ # bytes that transition yields, since those are the bytes the lease transition receives: a mutation
+ # of the current file would be rejected by the identity layer's own digest, not by the lease transition.
+ real_identity=preceding_appcontainer_identity_sources(preceding_netlink_sources())
  for name,before,after in cases:
   target=ROOT/name
   assert before in original(target),name
   def changed(path):
    raw=original(path)
    return raw.replace(before,after,1) if path==target else raw
-  # A refreshed new-file hash alone cannot authorize property behavior changes:
-  # the pinned reverse transition and original OFD receipt must reject them too.
-  for repin in (False,True) if name=='compat/posix/src/system_properties.cc' else (False,):
-   digest=hashlib.sha256(changed(target)).hexdigest() if repin else PROPERTY_REVISION_SHA256
-   rejected=False
-   with patch.object(Path,'read_bytes',changed), patch.dict(globals(),PROPERTY_REVISION_SHA256=digest):
+  # A refreshed new-file hash alone cannot authorize property or memfd lease
+  # behavior changes: the pinned reverse transition and original OFD receipt
+  # must reject them too.
+  lease=name in MEMFD_LEASE_PATHS or name==MEMFD_LEASE_PATCH
+  for repin in (False,True) if name=='compat/posix/src/system_properties.cc' or lease else (False,):
+   pins={'GLES_PROPERTY_SHA256':GLES_PROPERTY_SHA256,'MEMFD_LEASE_QUALIFICATION_SHA256':MEMFD_LEASE_QUALIFICATION_SHA256}
+   reads=changed
+   # The current file's pin is GLES_PROPERTY_SHA256: refreshing it must leave the
+   # reverse transitions (#421's, then NATIVE-13's) to reject the change.
+   if repin and not lease:pins['GLES_PROPERTY_SHA256']=hashlib.sha256(changed(target)).hexdigest()
+   repin_data=changed(target)
+   if lease and name in real_identity:
+    assert before in real_identity[name],name
+    mutated_identity={**real_identity,name:real_identity[name].replace(before,after,1)}
+    pins['preceding_appcontainer_identity_sources']=lambda netlink,mutated_identity=mutated_identity:mutated_identity
+    repin_data=mutated_identity[name]
+   if repin and lease:
+    receipt=memfd_lease_repin(name,repin_data)
+    pins['MEMFD_LEASE_QUALIFICATION_SHA256']=hashlib.sha256(receipt).hexdigest()
+    reads=lambda path,receipt=receipt,changed=changed:receipt if path==ROOT/MEMFD_LEASE_QUALIFICATION else changed(path)
+    repinned_memfd_lease+=1
+   rejected=None
+   with patch.object(Path,'read_bytes',reads), patch.dict(globals(),pins):
     try:check()
-    except (AssertionError,subprocess.CalledProcessError):rejected=True
-   assert rejected,'unqualified mutation accepted: '+name+' repin='+str(repin)
- print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=4')
+    except (AssertionError,subprocess.CalledProcessError) as error:rejected=error
+   assert rejected is not None,'unqualified mutation accepted: '+name+' repin='+str(repin)
+   # A repinned receipt passes its own digest checks, so the rejection must
+   # come from the reverse transition, not from the stale pin.
+   if repin and lease:
+    message=str(rejected)
+    assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=name,(name,message)
+ repinned_stacked=stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
+ print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked))
 if __name__=='__main__':
  import sys
  check()
@@ -681,4 +1076,4 @@ if __name__=='__main__':
   transition_negative_controls()
   import runpy
   runpy.run_path(str(ROOT/'tools/net-tcp-priority/test-shared-stdio-policy.py'),run_name='__main__')
-  runpy.run_path(str(ROOT/'tools/net-tcp-priority/test-memrchr-policy.py'),run_name='__main__')
+  runpy.run_path(str(ROOT/'tools/net-tcp-priority/test-tsf-metadata-policy.py'),run_name='__main__')

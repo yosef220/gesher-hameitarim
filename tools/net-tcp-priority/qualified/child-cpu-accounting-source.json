@@ -1,0 +1,19 @@
+{
+  "native_runtime_approval": false,
+  "patch_sha256": "71cffa2097c4fe30245ac4a768129848b6a56cc186255c97290ca25f114ec24e",
+  "paths": [
+    "compat/bionic/process_bionic.cc",
+    "compat/libcore/process.cc",
+    "compat/posix/posix.cmake"
+  ],
+  "previous_sha256": {
+    "compat/bionic/process_bionic.cc": "55d93c948d5e19dc94f5799d94c38ac492cee57ba81b991816d512643a8d5e4c",
+    "compat/libcore/process.cc": "ac45a392546ec5a88560b4ac506185af3c44fc0d23fe70898667b11275060415",
+    "compat/posix/posix.cmake": "cae4348966e30eafad2e03081dac8475d5d0ead498982b4f879f31b3c932b91f"
+  },
+  "source_sha256": {
+    "compat/bionic/process_bionic.cc": "63c98052bf4adc62df39cc6cfd49e28129930ec81146015427a63bc1aeffd8f7",
+    "compat/libcore/process.cc": "0400d025cc52f682c2809c12e06dd9e5758a2bad2d8e07d2e60a77a376744d06",
+    "compat/posix/posix.cmake": "e87d4978e6f4a7aed3052cf94aa0b7a6d21b5dc269fadf4ae0f6f6354c21daf5"
+  }
+}
