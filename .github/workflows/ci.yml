@@ -723,6 +723,9 @@ jobs:
         run: |
           python3 tools/test_dns_resolver_admission.py --java-home "$JAVA_HOME"
           python3 tools/test_dns_deadline_retirement_controls.py --java-home "$JAVA_HOME"
+          python3 tools/test_binder_output_ownership.py --compile-only --aosp-dir third_party/aosp \
+            --cxx "$GESHER_BUILD_LLVM/bin/x86_64-w64-mingw32-clang++" \
+            --output-dir out/binder-output --output out/binder_output_ownership_test.exe
 
       - name: MediaStore provider ownership, pending items, queries and scanning over real SQLite
         run: python3 tools/test_media_provider_contracts.py --java-home "$JAVA_HOME"
@@ -2396,6 +2399,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./dist/binder_reply_allocations_test.exe gate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $binderOutput = & ./dist/binder_output_ownership_test.exe gate 2>&1 | Out-String
+          $binderOutput | Write-Host
+          if ($LASTEXITCODE -ne 0 -or $binderOutput -notmatch '(?m)^BINDER_OUTPUT_PASS checks=[1-9][0-9]*\r?$') {
+            throw 'Binder direct output ownership contracts failed'
+          }
           & ./dist/layered_bitmap_cache_test.exe gate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./dist/structured_logging_test.exe
