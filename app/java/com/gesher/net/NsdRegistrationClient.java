@@ -70,7 +70,14 @@ public final class NsdRegistrationClient {
 
         private Remote connect() throws RemoteException {
             synchronized (this) { if (remote != null) return remote; }
-            IBinder binder = ServiceManager.getService(INsdRegistration.SERVICE_NAME);
+            IBinder binder;
+            try { binder = ServiceManager.getService(INsdRegistration.SERVICE_NAME); }
+            catch (RuntimeException lookupFailed) {
+                // בתהליך בלי servicemanager שמיש (למשל בדיקה בלי מכשיר) הפנייה ל-ServiceManager נכשלת בחריגה לא מסומנת
+                // מה-Binder (IllegalArgumentException מ-BinderProxy.transactNative). זה "השירות לא זמין", לא שגיאת תכנות:
+                // הכישלון מדווח דרך ה-listener כמו כששירות לא נמצא, ולא נזרק מ-registerService.
+                throw new RemoteException("NSD registration service lookup failed: " + lookupFailed);
+            }
             if (binder == null) throw new RemoteException("NSD registration service is unavailable");
             Remote candidate = new Remote(binder);
             // Linking may report death inline. No connection monitor is held,
