@@ -7,11 +7,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Independent resolver packet producer failed' }
 CheckTimed 'services: DNS-SD resolve validation, binary TXT, TTL, scope and ownership seams' "$Dir/dalvikvm.exe" `
   ($dvmContracts + 'gesher.services.NsdResolveContractTest' + @('--windows', (NoDrive $nsdrPackets))) `
   @('NsdResolveContractTest all passed:', 'transport=explicit-fixtures') 45
-$nsdrAdapter = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+# מתאם עם נתיב ברירת מחדל קודם. רק מתאם עם שער הוא Network ב-ConnectivityService (windows_networks.cc מדלג על מתאם בלי שער),
+# ובמכונה עם מתאמים וירטואליים (למשל ה-NAT של Docker) המתאם הראשון ברשימה אינו בהכרח המתאם האמיתי של המכונה.
+$nsdrCandidates = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
   Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -ne '127.0.0.1' -and
-    (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4).ConnectionState -eq 'Connected' } |
-  Select-Object -First 1
+    (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4).ConnectionState -eq 'Connected' })
+$nsdrDefaultIndexes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+  Sort-Object -Property RouteMetric | ForEach-Object { $_.InterfaceIndex })
+$nsdrAdapter = $null
+foreach ($nsdrIndex in $nsdrDefaultIndexes) {
+  $nsdrAdapter = $nsdrCandidates | Where-Object { $_.InterfaceIndex -eq $nsdrIndex } | Select-Object -First 1
+  if ($null -ne $nsdrAdapter) { break }
+}
+if ($null -eq $nsdrAdapter) { $nsdrAdapter = $nsdrCandidates | Select-Object -First 1 }
 if ($null -eq $nsdrAdapter) { throw 'Resolver production gate requires a real IPv4 adapter' }
+Write-Host "NSD resolve gate adapter: alias=$($nsdrAdapter.InterfaceAlias) index=$($nsdrAdapter.InterfaceIndex) ipv4=$($nsdrAdapter.IPAddress) candidates=$($nsdrCandidates.Count) defaultRouteIndexes=$($nsdrDefaultIndexes -join ',')"
 $nsdrFamilies = @(@{ Family = 4; Address = $nsdrAdapter.IPAddress; Index = $nsdrAdapter.InterfaceIndex })
 $nsdrV6 = Get-NetIPAddress -InterfaceAlias $nsdrAdapter.InterfaceAlias -AddressFamily IPv6 -ErrorAction SilentlyContinue |
   Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -ne '::1' } | Select-Object -First 1
