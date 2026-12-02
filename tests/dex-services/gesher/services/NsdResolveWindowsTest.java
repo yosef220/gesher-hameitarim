@@ -68,11 +68,14 @@ public final class NsdResolveWindowsTest {
     }
     public static void main(String[] args) throws Exception {
         if (args.length != 7) throw new IllegalArgumentException("type instance canonical-index family-index control family address");
-        System.loadLibrary("android_runtime"); System.loadLibrary("gesher_nsd_resolve");
+        // libgesher_nsd_resolve נטענת רק דרך קוד המוצר (NativeDriver, מחלקה ב-boot class path). טעינה מוקדמת כאן, דרך
+        // ה-ClassLoader של הבדיקה, גורמת ל-UnsatisfiedLinkError ("already opened by ClassLoader") בטעינה של המוצר.
+        System.loadLibrary("android_runtime");
         String type = args[0], name = args[1]; int index = Integer.parseInt(args[2]), familyIndex = Integer.parseInt(args[3]);
         Path control = Path.of(args[4]); int family = Integer.parseInt(args[5]);
         if (!type.matches("_gr[0-9a-f]{12}\\._tcp")) throw new IllegalArgumentException("Owned random fixture type required");
-        retired();
+        // nativeActive נקראת רק אחרי שמנהל ההתקן הראשון טען את הספרייה, ולכן אין כאן בדיקת ספירה התחלתית.
+        // בתהליך חדש הספירה אפס, והבדיקה הראשונה של שחרור היא אחרי סגירת מנהל ההתקן שלמטה.
         Class<?> nativeType = Class.forName("com.gesher.net.WindowsNsdResolver$NativeDriver");
         Constructor<?> constructor = nativeType.getDeclaredConstructor(); constructor.setAccessible(true);
         WindowsNsdResolver.Driver inventory = (WindowsNsdResolver.Driver) constructor.newInstance();
