@@ -1,0 +1,13 @@
+{
+  "native_runtime_approval": false,
+  "patch_sha256": "544635c5ed5335d71eedc5473830578407324e30358a912a6901f2b763905280",
+  "paths": [
+    "tests/windows/tracks/44-native2.ps1"
+  ],
+  "previous_sha256": {
+    "tests/windows/tracks/44-native2.ps1": "136f9bdc9fbb1f1891d12f3fe95bc7dcab1ab1501782b03155f80da444c99b13"
+  },
+  "source_sha256": {
+    "tests/windows/tracks/44-native2.ps1": "bb479313370f8803d74c3e6a4642396869d8a4aad0ab8216f6c045f6197ad16b"
+  }
+}

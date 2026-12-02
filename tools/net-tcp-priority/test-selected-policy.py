@@ -556,6 +556,8 @@ def preceding_netlink_sources():
    if path=='compat/posix/posix.cmake':source=preceding_child_cpu_sources()[path]
    # שכבת #361 (binder-output) מונחת מעל netlink על binderd.cc: מתהפכת קודם.
    if path=='compat/binder/binderd.cc':source=preceding_binder_output_sources()[path]
+   # שכבת #245 (sensors-native2) מונחת מעל netlink על 44-native2.ps1: מתהפכת קודם.
+   if path=='tests/windows/tracks/44-native2.ps1':source=preceding_sensors_sources()[path]
    assert hashlib.sha256(source).hexdigest()==digest,path
    if path in paths:
     (work/path).parent.mkdir(parents=True,exist_ok=True)
@@ -570,6 +572,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'sensors-native2':'b455d82ffbf88eada559d99430375b5788c11bf88fb474953b60785a9dfa208f',
  'native-fence-receive':'720d2454fe777ff09d4bc43e12f2d51b71a85bd58bd9c7f77a05e7103decc32c',
  'binder-output':'a5fdaa3760fad891985e8f311e6d0bdcf82cb32b2dbe6926642431abe7077f2b',
  'scandir-stable-sort':'b811c66a514a8097e5572f0abe6a5732bd0f1f8be0883f89cfd3dcd060558281',
@@ -769,6 +772,17 @@ NATIVE_FENCE_CONTROLS={
  ],
 }
 def preceding_native_fence_sources(current):return preceding_qualified_layer(NATIVE_FENCE_LAYER,current)
+# #245 (חיישנים; בענף topic/pr-358) מוסיף ל-tests/windows/tracks/44-native2.ps1 סעיף של חיישני NDK. הקובץ נעוץ בשכבת netlink, ולכן השכבה
+# מתהפכת ראשונה, בתוך preceding_netlink_sources, לפני בדיקת הגיבוב של netlink.
+SENSORS_LAYER='sensors-native2'
+SENSORS_CONTROLS={
+ SENSORS_LAYER:[
+  ('tests/windows/tracks/44-native2.ps1',b"GESHER_SENSOR_TEST = '1'",b"GESHER_SENSOR_TEST = '0'"),
+  ('tests/windows/tracks/44-native2.ps1',b"'0 failures; inventory, events, Looper, callback TLS, teardown'",b"'0 failures'"),
+  ('tests/windows/tracks/44-native2.ps1',b"'gesher-app: app process for com.gesher.ndksensors'",b"'gesher-app: app process'"),
+ ],
+}
+def preceding_sensors_sources():return preceding_qualified_layer(SENSORS_LAYER,{})
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -1103,6 +1117,10 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת sensors-native2 (#245).
+  *[(path,before,after) for path,before,after in SENSORS_CONTROLS[SENSORS_LAYER]],
+  ('tools/net-tcp-priority/qualified/sensors-native2-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/sensors-native2-source.patch',b'@@',b'@x'),
   # שכבת native-fence-receive (#296).
   *[(path,before,after) for path,before,after in NATIVE_FENCE_CONTROLS[NATIVE_FENCE_LAYER]],
   ('tools/net-tcp-priority/qualified/native-fence-receive-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
@@ -1180,10 +1198,12 @@ def transition_negative_controls():
     assert 'qualification changed' not in message and 'transition patch changed' not in message and message!=name,(name,message)
  repinned_stacked=(stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
                   +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS)+stacked_layer_controls((BINDER_OUTPUT_LAYER,),BINDER_OUTPUT_CONTROLS)
-                  +stacked_layer_controls((NATIVE_FENCE_LAYER,),NATIVE_FENCE_CONTROLS))
+                  +stacked_layer_controls((NATIVE_FENCE_LAYER,),NATIVE_FENCE_CONTROLS)
+                  +stacked_layer_controls((SENSORS_LAYER,),SENSORS_CONTROLS))
  receipt_controls=(stacked_layer_receipt_controls(STDIO_STACK)+stacked_layer_receipt_controls((CHILD_CPU_LAYER,))
                    +stacked_layer_receipt_controls(POSIX_BIONIC_STACK)+stacked_layer_receipt_controls((BINDER_OUTPUT_LAYER,))
-                   +stacked_layer_receipt_controls((NATIVE_FENCE_LAYER,)))
+                   +stacked_layer_receipt_controls((NATIVE_FENCE_LAYER,))
+                   +stacked_layer_receipt_controls((SENSORS_LAYER,)))
  print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked)+' stacked_layer_receipt_controls='+str(receipt_controls))
 if __name__=='__main__':
  import sys
