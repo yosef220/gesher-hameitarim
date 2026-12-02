@@ -558,6 +558,8 @@ def preceding_netlink_sources():
    if path=='compat/binder/binderd.cc':source=preceding_binder_output_sources()[path]
    # שכבת #245 (sensors-native2) מונחת מעל netlink על 44-native2.ps1: מתהפכת קודם.
    if path=='tests/windows/tracks/44-native2.ps1':source=preceding_sensors_sources()[path]
+   # שכבת #103 (symbol-versions) מונחת מעל netlink על CMakeLists.txt: מתהפכת קודם.
+   if path=='CMakeLists.txt':source=preceding_symbol_versions_sources()[path]
    assert hashlib.sha256(source).hexdigest()==digest,path
    if path in paths:
     (work/path).parent.mkdir(parents=True,exist_ok=True)
@@ -572,6 +574,7 @@ def preceding_netlink_sources():
 # מעבר שכבה מחזיר את הבייטים הנוכחיים לבייטים שהשכבה הישנה ממנה מצפה להם, ושני הקצוות נעוצים בגיבוב sha256.
 # זו הכשרה שנבנתה מהעץ אחרי המיזוג, ולא ביקורת עצמאית על הקוד של ה-PR, והיא לא מאשרת הרצה על Windows.
 STACKED_LAYER_PINS={
+ 'symbol-versions':'2793f44313ac3b50014cfea2c85c0497f04424afc85e623b7142a3dfcc5952a1',
  'sensors-native2':'b455d82ffbf88eada559d99430375b5788c11bf88fb474953b60785a9dfa208f',
  'native-fence-receive':'720d2454fe777ff09d4bc43e12f2d51b71a85bd58bd9c7f77a05e7103decc32c',
  'binder-output':'a5fdaa3760fad891985e8f311e6d0bdcf82cb32b2dbe6926642431abe7077f2b',
@@ -783,6 +786,21 @@ SENSORS_CONTROLS={
  ],
 }
 def preceding_sensors_sources():return preceding_qualified_layer(SENSORS_LAYER,{})
+# #103 (גרסאות סמלים ב-libdl, ‏dlvsym) משנה את compat/bionic/shim.cc (נעוץ בקבלת ה-OFD, אחרי נרמול memmem שמתהפך אחריה), את
+# CMakeLists.txt (נעוץ בשכבת netlink: שתי בדיקות חדשות) ואת compat/elf/include/gesher/elf_loader.h (מצומד לשינוי של shim.cc). השכבה
+# מתהפכת ראשונה: ב-preceding_netlink_sources ל-CMakeLists.txt, וב-preceding_ofd_sources לשני האחרים. ‏CMakeLists.txt מהשכבה הזאת נכנס
+# לדיקט identity ראשון, כדי שהבייטים של netlink לקובץ הזה יגברו עליו שם.
+SYMBOL_VERSIONS_LAYER='symbol-versions'
+SYMBOL_VERSIONS_CONTROLS={
+ SYMBOL_VERSIONS_LAYER:[
+  ('CMakeLists.txt',b'target_link_libraries(elf_dlvsym_test PRIVATE gesher_bionic)',b'target_link_libraries(elf_dlvsym_test PRIVATE gesher_posix)'),
+  ('compat/bionic/shim.cc',b'p = gesher::elf::LookupGlobalVersion(symbol, version, &status);',b'p = gesher::elf::LookupGlobalVersion(symbol, nullptr, &status);'),
+  ('compat/bionic/shim.cc',b'p = gesher::elf::LookupVersion(library, symbol, version, &status);',b'p = gesher::elf::LookupVersion(library, symbol, nullptr, &status);'),
+  ('compat/bionic/shim.cc',b'return DlSymImpl(handle, symbol, version);',b'return DlSymImpl(handle, symbol, nullptr);'),
+  ('compat/elf/include/gesher/elf_loader.h',b'void SetBionicResolver(SymbolResolver resolver, LibraryProvider library_provider = {});',b'void SetBionicResolver(SymbolResolver resolver, LibraryProvider library_provider);'),
+ ],
+}
+def preceding_symbol_versions_sources():return preceding_qualified_layer(SYMBOL_VERSIONS_LAYER,{})
 
 def preceding_ofd_sources():
  folder=ROOT/'tools/net-tcp-priority/qualified'
@@ -797,7 +815,7 @@ def preceding_ofd_sources():
  assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==paths
  netlink=preceding_netlink_sources()
  # שכבות ה-stdio המוערמות מתהפכות לפני שכבת PR73 (shared-stdio) וקבלת ה-OFD, שמקבלות אותן דרך identity.
- identity={**preceding_child_cpu_sources(),**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources(),**preceding_posix_bionic_sources()}
+ identity={**preceding_symbol_versions_sources(),**preceding_child_cpu_sources(),**netlink,**preceding_appcontainer_identity_sources(netlink),**preceding_stdio_sources(),**preceding_posix_bionic_sources()}
  memfd_lease=preceding_memfd_lease_sources(identity)
  shared_stdio=preceding_shared_stdio_sources(qualification,identity)
  assert memfd_lease.keys().isdisjoint(shared_stdio),'source qualifications overlap'
@@ -1117,6 +1135,10 @@ def transition_negative_controls():
   *[(path,before,after) for layer in STDIO_STACK for path,before,after in STDIO_STACK_CONTROLS[layer]],
   ('tools/net-tcp-priority/qualified/stdio-line-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
   ('tools/net-tcp-priority/qualified/stdio-line-source.patch',b'@@',b'@x'),
+  # שכבת symbol-versions (#103).
+  *[(path,before,after) for path,before,after in SYMBOL_VERSIONS_CONTROLS[SYMBOL_VERSIONS_LAYER]],
+  ('tools/net-tcp-priority/qualified/symbol-versions-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
+  ('tools/net-tcp-priority/qualified/symbol-versions-source.patch',b'@@',b'@x'),
   # שכבת sensors-native2 (#245).
   *[(path,before,after) for path,before,after in SENSORS_CONTROLS[SENSORS_LAYER]],
   ('tools/net-tcp-priority/qualified/sensors-native2-source.json',b'"native_runtime_approval": false',b'"native_runtime_approval": true'),
@@ -1199,11 +1221,13 @@ def transition_negative_controls():
  repinned_stacked=(stacked_layer_controls(STDIO_STACK,STDIO_STACK_CONTROLS)+stacked_layer_controls((CHILD_CPU_LAYER,),CHILD_CPU_CONTROLS)
                   +stacked_layer_controls(POSIX_BIONIC_STACK,POSIX_BIONIC_CONTROLS)+stacked_layer_controls((BINDER_OUTPUT_LAYER,),BINDER_OUTPUT_CONTROLS)
                   +stacked_layer_controls((NATIVE_FENCE_LAYER,),NATIVE_FENCE_CONTROLS)
-                  +stacked_layer_controls((SENSORS_LAYER,),SENSORS_CONTROLS))
+                  +stacked_layer_controls((SENSORS_LAYER,),SENSORS_CONTROLS)
+                  +stacked_layer_controls((SYMBOL_VERSIONS_LAYER,),SYMBOL_VERSIONS_CONTROLS))
  receipt_controls=(stacked_layer_receipt_controls(STDIO_STACK)+stacked_layer_receipt_controls((CHILD_CPU_LAYER,))
                    +stacked_layer_receipt_controls(POSIX_BIONIC_STACK)+stacked_layer_receipt_controls((BINDER_OUTPUT_LAYER,))
                    +stacked_layer_receipt_controls((NATIVE_FENCE_LAYER,))
-                   +stacked_layer_receipt_controls((SENSORS_LAYER,)))
+                   +stacked_layer_receipt_controls((SENSORS_LAYER,))
+                   +stacked_layer_receipt_controls((SYMBOL_VERSIONS_LAYER,)))
  print('TCP_SELECTED_TRANSITION_NEGATIVE_CONTROLS_PASS cases='+str(len(cases))+' repinned_property_controls=5 repinned_memfd_lease_controls='+str(repinned_memfd_lease)+' repinned_stacked_layer_controls='+str(repinned_stacked)+' stacked_layer_receipt_controls='+str(receipt_controls))
 if __name__=='__main__':
  import sys
