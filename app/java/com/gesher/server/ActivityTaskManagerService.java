@@ -2838,9 +2838,9 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
     }
 
     /**
-     * ACTION_DIAL with a number: Gesher's cancellable review of the number first, and only
-     * if the user confirms and the caller is still current, Windows' tel handler. The
-     * result is always RESULT_CANCELED: handing the number to Windows is not a call result.
+     * ACTION_DIAL או ACTION_VIEW של tel: עם מספר: קודם סקירה של Gesher עם אפשרות ביטול, ורק אם
+     * המשתמש אישר והמבקש עדיין תקף עוברים למטפל tel של Windows. התוצאה תמיד RESULT_CANCELED:
+     * מסירת המספר ל-Windows אינה תוצאה של שיחה.
      */
     private int requestDial(Intent intent, String resolvedType, String verifiedCaller,
             ProcessRecord callingProcess, boolean internalCreator,
@@ -2877,9 +2877,9 @@ public final class ActivityTaskManagerService extends IActivityTaskManager.Defau
         /**
          * Starts the work. {@code completion} gets the activity result exactly once;
          * {@code lifetime} says whether the request's caller is still there to receive it.
-         * {@code detached} says the result is no longer routed to {@code source} (forwarded,
-         * NEW_TASK, or none requested): the work may then outlive that process, whose PID
-         * may be reused, so it must not attach later windows to it.
+         * {@code detached}: התוצאה כבר לא מנותבת אל {@code source} (הועברה הלאה, NEW_TASK או שלא
+         * התבקשה תוצאה). העבודה יכולה אז לשרוד את התהליך הזה, ש-PID שלו עלול להתמחזר, ולכן אסור לה
+         * להצמיד אליו חלונות מאוחרים יותר.
          */
         void start(ProcessRecord source, boolean detached, java.util.function.BooleanSupplier lifetime,
                 Runnable awaitPause, java.util.function.IntConsumer completion);

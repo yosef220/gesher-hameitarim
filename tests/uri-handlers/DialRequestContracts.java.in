@@ -170,7 +170,7 @@ public final class DialRequestContracts {
         } catch (IllegalArgumentException expected) {
             check(f.queue.tasks.isEmpty() && f.windows.events.isEmpty(), "invalid action queues nothing");
         }
-        // ACTION_VIEW of tel: is admitted and reviewed exactly like ACTION_DIAL.
+        // ACTION_VIEW של tel: מתקבל ועובר סקירה בדיוק כמו ACTION_DIAL.
         f = new Fixture();
         f.request(new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+1555")), "caller");
         check(f.windows.events.isEmpty() && f.queue.tasks.size() == 1, "VIEW review is queued, not run, before returning");

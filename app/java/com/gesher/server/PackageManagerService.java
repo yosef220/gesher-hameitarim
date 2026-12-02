@@ -58,8 +58,8 @@ public final class PackageManagerService extends IPackageManager.Default {
     /** Windows' mailto/tel/sms/geo handlers (WindowsUriHandlers), present only when registered. */
     private final WindowsUriHandlers mUriHandlers = new WindowsUriHandlers(WindowsHost::hasUrlHandler);
     /**
-     * Stands in for {@link #mUriHandlers} in a service made without its constructor (the
-     * tests allocate one with Unsafe, which runs no field initializer): no Windows handlers.
+     * מחליף את {@link #mUriHandlers} בשירות שנוצר בלי הבנאי שלו (הבדיקות מקצות אחד עם Unsafe,
+     * שלא מריץ אתחול שדות): בלי מטפלי Windows.
      */
     private static final WindowsUriHandlers NO_URI_HANDLERS = new WindowsUriHandlers(null);
     private final Executor mPackageEventExecutor = Executors.newSingleThreadExecutor(task -> {

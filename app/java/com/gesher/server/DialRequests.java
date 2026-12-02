@@ -16,10 +16,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * ACTION_DIAL and ACTION_VIEW of a tel: number keep their review step even when Windows' tel
- * handler calls immediately. Android's dialer handles both by showing the number and waiting
- * for the user to press Call; a Windows handler promises neither, so a VIEW that skipped the
- * review would place the call that ACTION_CALL is refused for.
+ * ACTION_DIAL keeps its review step even when Windows' tel handler calls immediately.
+ *
+ * <p>גם ACTION_VIEW של tel: עובר את הסקירה: החייגן של Android מטפל בשניהם בהצגת המספר ובהמתנה
+ * ללחיצת חיוג, ומטפל של Windows לא מבטיח זאת, ולכן VIEW שדילג על הסקירה היה מבצע את החיוג
+ * ש-ACTION_CALL נדחה בגללו.
  */
 final class DialRequests {
     private static final int MAX_PENDING = 16;

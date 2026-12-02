@@ -515,8 +515,8 @@ public final class BluetoothRequestFixture {
         Object saved = opener.get(null); int[] views = {0};
         try {
             opener.set(null, (java.util.function.Predicate<String>) uri -> { views[0]++; return true; });
-            // ACTION_VIEW of tel: is reviewed like ACTION_DIAL: a Windows handler may call at once,
-            // and Android's dialer waits for Call after either action.
+            // ACTION_VIEW של tel: עובר סקירה כמו ACTION_DIAL: מטפל של Windows עלול לחייג מיד,
+            // והחייגן של Android ממתין ללחיצת חיוג אחרי כל אחת משתי הפעולות.
             consent[0] = true;
             check(Integer.valueOf(ActivityManager.START_SUCCESS).equals(start.invoke(atm, null,
                     new Intent(Intent.ACTION_VIEW, Uri.parse("tel:+15551234")), null, "android", null, null, -1, null)),
@@ -531,7 +531,7 @@ public final class BluetoothRequestFixture {
                     null, "android", null, null, -1, null);
             h.queue.next();
             check(views[0] == 0 && confirms[0] == 4 && opens[0] == 2, "canceled tel VIEW reached Windows");
-            // The other Windows handler schemes keep their direct delegation, without a review.
+            // שאר הסכמות של מטפלי Windows נשארות בהעברה ישירה, בלי סקירה.
             check(Integer.valueOf(ActivityManager.START_SUCCESS).equals(start.invoke(atm, null,
                     new Intent(Intent.ACTION_VIEW, Uri.parse("geo:32.08,34.78")), null, "android", null, null, -1, null)),
                     "geo VIEW no longer delegates directly");

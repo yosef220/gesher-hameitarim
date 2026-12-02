@@ -4,9 +4,9 @@ package com.gesher.server;
 import java.util.function.BooleanSupplier;
 
 /**
- * Host-only stand-in of the native boundary of DialRequests' default backend: nothing is
- * shown and nothing is opened. The contracts inject their own backend, so this class only
- * lets the unchanged production DialRequests compile.
+ * תחליף למארח בלבד לגבול הנייטיב של ה-backend ברירת המחדל של DialRequests: לא מוצג ולא נפתח
+ * כלום. החוזים מזריקים backend משלהם, ולכן המחלקה הזאת רק מאפשרת ל-DialRequests של הייצור,
+ * בלי שינוי, להתקמפל.
  */
 final class WindowsHost {
     private WindowsHost() { }
