@@ -91,7 +91,16 @@ public final class RegistrationActivity extends Activity {
                 }
             }
         }
-        check(network != null && interfaceName != null, "peer address belongs to an actual Network");
+        if (network == null || interfaceName == null) {
+            // ההודעה כוללת את הכתובת ואת מה שה-ConnectivityService דיווח, כדי שכשל ב-CI יראה למה הכתובת אינה שייכת ל-Network.
+            StringBuilder seen = new StringBuilder();
+            for (Network candidate : connectivity.getAllNetworks()) {
+                LinkProperties properties = connectivity.getLinkProperties(candidate);
+                seen.append(' ').append(candidate).append('=')
+                        .append(properties == null ? "null" : properties.getLinkAddresses());
+            }
+            check(false, "peer address " + address.getHostAddress() + " belongs to an actual Network; networks:" + seen);
+        }
         manager = getSystemService(NsdManager.class);
         check(manager != null, "real Context NSD manager");
         check(Class.forName("com.gesher.net.NsdRegistrationClient").getClassLoader()

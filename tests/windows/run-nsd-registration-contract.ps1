@@ -120,11 +120,23 @@ try {
   if (-not $nsgServerIdentity) { throw 'Persistent server is not alive' }
   $env:GESHER_BINDER = $state.device
   NsdReg-Retired
-  $v4 = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+  # מתאם עם נתיב ברירת מחדל קודם. רק מתאם עם שער הוא Network ב-ConnectivityService (windows_networks.cc מדלג על מתאם בלי שער),
+  # והאפליקציה דורשת Network שהכתובת של ה-peer שייכת לו. במכונה עם מתאמים וירטואליים (למשל ה-NAT של Docker) הראשון ברשימה
+  # אינו בהכרח המתאם האמיתי.
+  $nsgCandidates = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
     Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -ne '127.0.0.1' -and
       ($NsdRegistrationInterfaceIndex -eq 0 -or $_.InterfaceIndex -eq $NsdRegistrationInterfaceIndex) -and
-      (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4).ConnectionState -eq 'Connected' } | Select-Object -First 1
+      (Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4).ConnectionState -eq 'Connected' })
+  $nsgDefaultIndexes = @(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+    Sort-Object -Property RouteMetric | ForEach-Object { $_.InterfaceIndex })
+  $v4 = $null
+  foreach ($nsgIndex in $nsgDefaultIndexes) {
+    $v4 = $nsgCandidates | Where-Object { $_.InterfaceIndex -eq $nsgIndex } | Select-Object -First 1
+    if ($null -ne $v4) { break }
+  }
+  if ($null -eq $v4) { $v4 = $nsgCandidates | Select-Object -First 1 }
   if ($null -eq $v4) { throw 'A real preferred IPv4 adapter is required' }
+  Write-Host "NSD registration gate adapter: alias=$($v4.InterfaceAlias) index=$($v4.InterfaceIndex) ipv4=$($v4.IPAddress) candidates=$($nsgCandidates.Count) defaultRouteIndexes=$($nsgDefaultIndexes -join ',')"
   $v6 = Get-NetIPAddress -InterfaceAlias $v4.InterfaceAlias -AddressFamily IPv6 -ErrorAction Stop |
     Where-Object { $_.AddressState -eq 'Preferred' -and $_.IPAddress -ne '::1' } | Select-Object -First 1
   if ($null -eq $v6) { throw 'IPv6 remains unqualified: a real address on the selected adapter is required' }
