@@ -1,26 +1,26 @@
 {
   "after_sha256": {
-    "compat/bionic/extra_bionic.cc": "f6afd252bf88ae9c36fcd117655a3a63297979668f108558f14e0900ddccf982",
+    "compat/bionic/extra_bionic.cc": "275e82391568818255c4d390ae187fa4dc131134c006b07348840a7ca7619e45",
     "compat/bionic/extra_bionic.h": "f94af1490da57b3aec407ca27d591ae74ffaa3bba83b83d5061d05d977526d7b",
     "compat/bionic/include/gesher/bionic_shim.h": "09bf290c5c0b842cd73a5be0d498e900d46bbb87226215a52bc80834b23e3340",
-    "compat/bionic/shim.cc": "807a826f52845cc8b101f58395de668b4ea0c3236b9170008bfe530c1ab2386c",
-    "compat/bionic/shim_internal.h": "69dd64701b4fbe446e59121f2bb5428ab8212d60d2e26eaea6ad6970775880c3",
-    "compat/bionic/stdio_bionic.cc": "cb58b2ec48dce00ce04cf0fa3627ec561fd393eac12d0e6080e0189ff175d70f",
-    "compat/elf/exec/gesher_exec.cc": "a7dd6a1404b9d438c7ca8be895055495bd72664667fe4c442f214f5c04841f56",
-    "compat/elf/include/gesher/elf_loader.h": "67520cfb5ce54cd424b10ac3219e7d6ecd735b338d14400d04fa3718504b76cd",
+    "compat/bionic/shim.cc": "eb02705a31853058eba6adb3711518a5bcbf29b6d76271df10526a0b8a6549b0",
+    "compat/bionic/shim_internal.h": "bc91af4a7e82cec5ac1947f4b507d4d5fac40de65c6ba408928288f4d9a7b58d",
+    "compat/bionic/stdio_bionic.cc": "4493ce21a366b7d64e31b4b7b4358b671f17dbf2b05e5d9f7d6cea8ea17bf7c9",
+    "compat/elf/exec/gesher_exec.cc": "bb60fc1a78e4518c6ae1df04d57f39483cf5c94412ed275eb3366c0bed41f021",
+    "compat/elf/include/gesher/elf_loader.h": "4172175724652f3f10f7bfc06e9ba47c47a5ccf9858a4d08dec3f7c9e32f764a",
     "compat/posix/include/gesher/elf_dlopen.h": "1f35c46ac7d37656b7fedd471ad9e4a51005dfb5c12476ea902641f3f2bf96cd"
   },
-  "baseline": "b88d0083d6ded06365f24181355516f2a1ecfffe",
-  "baseline_policy_sha256": "a32bc8e65cf655635c04fb86f1ea23d668d125a79a8fef4732c86055b2985ac0",
+  "baseline": "38476863146a15dadc12960028d261dd516c1c1a",
+  "baseline_policy_sha256": "e7d4b4c301150be8a7182f483b96e7ffa178333d1806c3f17b5ea767ea85fae8",
   "before_sha256": {
-    "compat/bionic/extra_bionic.cc": "0e0958142d26aa1dbe87acf44e416507d87969c5ba100e478356ffc9ba942bc3",
+    "compat/bionic/extra_bionic.cc": "aa49741ffb99f4759fc70eecf9557e7c11352e107be330d9d4891aa32ed0d896",
     "compat/bionic/extra_bionic.h": "d0107054021c62fd7edc2b14dcec7c408ad2568a76b3497d2d5b5c15860cdb8f",
     "compat/bionic/include/gesher/bionic_shim.h": "ee2f3fb2c6fea311f8a42c0547cd0765313fc1488a0a5c484ba1f54c070a99e2",
-    "compat/bionic/shim.cc": "f62b6eda571010c22926ba109f81677125434d85eb1872354102c3fc717b2670",
-    "compat/bionic/shim_internal.h": "eac2550acbd74dd5da75f5087860748e45ef3115a7e3276e00e00ac441283f6d",
-    "compat/bionic/stdio_bionic.cc": "bb8aba18f5794919f0338eb42df7807b89203ffd3371f9e3a53aad40982ecfa1",
-    "compat/elf/exec/gesher_exec.cc": "6c86da7c77affc2f18871d4e83adc3175552925c10bdeda3f40523e6e1b2199f",
-    "compat/elf/include/gesher/elf_loader.h": "f89f251948f91bcca8b43f7a95410e39040016e38b649c35d45771b4fa50515a",
+    "compat/bionic/shim.cc": "3fcd4d3ac16556ae02e2dec0a273c63de77b11dd5787376cf0d6d25f4575bcc2",
+    "compat/bionic/shim_internal.h": "a43b3746809cf347c62638d537b7faa4ff71f7c097ef9359c13a6d887c919479",
+    "compat/bionic/stdio_bionic.cc": "2ff4ba736e9943b07a555e532682ae2e6ddcaffd115e15f3b1be201c4660b15e",
+    "compat/elf/exec/gesher_exec.cc": "4b1f5676cf5426bd1fce246fe30c0b3ac3fd2c2a6491ccf6e28711e3fb0a5a78",
+    "compat/elf/include/gesher/elf_loader.h": "42b8d2ca22842bf22f9725a9f042b8f211d02ce5749d32ef3486a96fc3ac7ebb",
     "compat/posix/include/gesher/elf_dlopen.h": "513defa70be62aec8bb96704d0b786a2e7ffd09c7cdec799fc3495b6983b1ed3"
   },
   "coupled_paths": [
@@ -30,8 +30,8 @@
     "compat/elf/include/gesher/elf_loader.h",
     "compat/posix/include/gesher/elf_dlopen.h"
   ],
-  "feature_head": "1084f49a538187c69534e63e2de63a2890f6515e",
-  "patch_sha256": "91233cd38c984fcf2081d7906aaeb8bf88e75d8e24c5021a75e06ec96f8c602b",
+  "feature_head": "f164190a50c3c84df6ad7205c71c278b50aafd4a",
+  "patch_sha256": "accc4ba39cabe233aea641c534a32fe34e110f848a8ad2617201bced2a1c65ba",
   "paths": [
     "compat/bionic/extra_bionic.cc",
     "compat/bionic/extra_bionic.h",

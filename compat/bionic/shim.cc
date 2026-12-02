@@ -16,9 +16,11 @@
 #include "memmem_search.h"
 
 #include <gesher/bionic_shim.h>
+#include <gesher/art_shim.h>
 #include <gesher/elf_loader.h>
 #include <gesher/clocks.h>
 #include <gesher/environment.h>
+#include <gesher/fork.h>
 
 #include <windows.h>
 // bcrypt.h needs windows.h first.
@@ -285,6 +287,27 @@ BionicMallinfo BIONIC_SYSV Mallinfo() {
   return info;
 }
 
+// mallopt(3): 1 on success, 0 on error (bionic's malloc.h). M_PURGE and
+// M_PURGE_ALL release the heap's unused memory to the system, which for the
+// CRT's Windows heap is HeapCompact: it coalesces free blocks and decommits
+// the large free ones. There are no memory tags, so
+// M_BIONIC_SET_HEAP_TAGGING_LEVEL succeeds for M_HEAP_TAGGING_LEVEL_NONE (the
+// level already in force, which bionic accepts) and fails for a tagging level.
+// The heap's other policies (decay time, caches, zero-init) cannot be set from
+// here, so those options fail rather than claim a setting that is not applied.
+int BIONIC_SYSV Mallopt(int option, int value) {
+  constexpr int kPurge = -101, kPurgeAll = -104;  // M_PURGE, M_PURGE_ALL
+  constexpr int kSetHeapTaggingLevel = -204;      // M_BIONIC_SET_HEAP_TAGGING_LEVEL
+  constexpr int kHeapTaggingLevelNone = 0;        // M_HEAP_TAGGING_LEVEL_NONE
+  if (option == kSetHeapTaggingLevel) return value == kHeapTaggingLevelNone ? 1 : 0;
+  if (option != kPurge && option != kPurgeAll) return 0;
+  const HANDLE heap = reinterpret_cast<HANDLE>(_get_heap_handle());
+  SetLastError(ERROR_SUCCESS);
+  // 0 is also the result when the heap has no free block left; only an error
+  // code tells a failure.
+  return HeapCompact(heap, 0) != 0 || GetLastError() == ERROR_SUCCESS ? 1 : 0;
+}
+
 // --- strings and numbers with `long` --------------------------------------
 
 int64_t BIONIC_SYSV Strtol(const char* s, char** end, int base) { return std::strtoll(s, end, base); }
@@ -540,10 +563,29 @@ int* BIONIC_SYSV Errno() { return &errno; }
   std::fflush(stderr);
   std::abort();
 }
+void BIONIC_SYSV CxaFinalize(void* dso);
+
+// A forked child (ADR 0092) is the program's copy, with the host runtime's
+// state as the parent's other threads left it: it ends after the program's
+// own exit handlers and stdio, without the host's static destructors and DLL
+// detach routines (which could wait for those threads' locks). Only exit()
+// runs the handlers and flushes stdio; _exit flushes nothing, as on Linux
+// (the child's buffers are copies of what the parent had not written yet).
+[[noreturn]] void EndForkedChild(int code, bool exit_work) {
+  if (exit_work) {
+    CxaFinalize(nullptr);
+    std::fflush(nullptr);
+  }
+  TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code) & 0xff);
+  for (;;) Sleep(INFINITE);
+}
+
 [[noreturn]] void BIONIC_SYSV Exit(int code) {
+  if (gesher::InForkedChild()) EndForkedChild(code, true);
   std::exit(code);
 }
 [[noreturn]] void BIONIC_SYSV UnderscoreExit(int code) {
+  if (gesher::InForkedChild()) EndForkedChild(code, false);
   std::fflush(stdout);
   std::fflush(stderr);
   ExitProcess(static_cast<UINT>(code));
@@ -832,6 +874,9 @@ int64_t BIONIC_SYSV Clock() { return ProcessCpuNanos() / 1000; }  // CLOCKS_PER_
 // caller passed it, and open ignores it without O_CREAT. Linux flag values,
 // like gesher-base's open.
 int BIONIC_SYSV Open(const char* path, int flags, int mode) { return open(path, flags, mode); }
+int BIONIC_SYSV Creat(const char* path, int mode) {
+  return Open(path, O_CREAT | O_TRUNC | O_WRONLY, mode);
+}
 int BIONIC_SYSV Close(int fd) { return close(fd); }
 int64_t BIONIC_SYSV Read(int fd, void* buf, size_t n) {
   return read(fd, buf, static_cast<unsigned>(n > 0x7fffffff ? 0x7fffffff : n));
@@ -1024,12 +1069,83 @@ bool TraceDl() {
   return on;
 }
 
+// android_dlopen_ext's android_dlextinfo (<android/dlext.h>, LP64: 0x30 bytes),
+// independent of the Windows off_t. A guest arm64 caller's pointer reaches the
+// shim unchanged and the layout is the same.
+struct BionicDlextinfo {
+  uint64_t flags;
+  void* reserved_addr;
+  uint64_t reserved_size;
+  int32_t relro_fd;
+  int32_t library_fd;
+  int64_t library_fd_offset;
+  gesher::elf::Namespace* library_namespace;
+};
+static_assert(sizeof(BionicDlextinfo) == 0x30, "android_dlextinfo is 0x30 bytes on LP64");
+static_assert(offsetof(BionicDlextinfo, reserved_size) == 0x10, "android_dlextinfo layout");
+static_assert(offsetof(BionicDlextinfo, relro_fd) == 0x18, "android_dlextinfo layout");
+static_assert(offsetof(BionicDlextinfo, library_fd_offset) == 0x20, "android_dlextinfo layout");
+static_assert(offsetof(BionicDlextinfo, library_namespace) == 0x28, "android_dlextinfo layout");
+constexpr uint64_t kDlextReservedAddress = 0x1;
+constexpr uint64_t kDlextReservedAddressHint = 0x2;
+constexpr uint64_t kDlextWriteRelro = 0x4;
+constexpr uint64_t kDlextUseRelro = 0x8;
+constexpr uint64_t kDlextUseLibraryFd = 0x10;
+constexpr uint64_t kDlextUseLibraryFdOffset = 0x20;
+constexpr uint64_t kDlextForceLoad = 0x40;
+constexpr uint64_t kDlextUseNamespace = 0x200;
+constexpr uint64_t kDlextReservedAddressRecursive = 0x400;
+constexpr uint64_t kDlextValidFlags = kDlextReservedAddress | kDlextReservedAddressHint |
+    kDlextWriteRelro | kDlextUseRelro | kDlextUseLibraryFd | kDlextUseLibraryFdOffset |
+    kDlextForceLoad | kDlextUseNamespace | kDlextReservedAddressRecursive;
+// Valid flags this loader does not implement: a call with any of them fails
+// with a dlerror naming them, even for a library already loaded, instead of
+// loading or returning the library without what they ask. USE_NAMESPACE is
+// implemented (classloader namespaces), and so are RESERVED_ADDRESS and
+// RESERVED_ADDRESS_HINT. FORCE_LOAD is not among them: it only asks not to
+// reuse a loaded library of the same file, which matters only when one is
+// loaded (DlOpenImpl).
+constexpr uint64_t kDlextUnsupportedFlags = kDlextWriteRelro | kDlextUseRelro |
+    kDlextUseLibraryFd | kDlextUseLibraryFdOffset | kDlextReservedAddressRecursive;
+
+void* DlOpenFail(const std::string& message) {
+  t_dlerror = "dlopen failed: " + message;
+  t_has_dlerror = true;
+  return nullptr;
+}
+void* DlOpenUnsupported(uint64_t flags) {
+  char message[96];
+  std::snprintf(message, sizeof(message),
+                "android_dlopen_ext: extended flags 0x%llx are not supported",
+                static_cast<unsigned long long>(flags));
+  return DlOpenFail(message);
+}
+
 void* DlOpenImpl(const char* filename, int flags, const void* caller,
-                 gesher::elf::Namespace* name_space = nullptr) {
+                 gesher::elf::Namespace* name_space = nullptr,
+                 const BionicDlextinfo* ext = nullptr) {
   gesher::elf::LoadOptions options;
   options.flags = flags;
   options.context.name_space = name_space;
   options.context.caller_address = caller;
+  if (ext != nullptr && (ext->flags & (kDlextReservedAddress | kDlextReservedAddressHint)) != 0) {
+    options.use_reserved = true;
+    options.reserved_addr = ext->reserved_addr;
+    options.reserved_size = static_cast<size_t>(ext->reserved_size);
+    // RESERVED_ADDRESS wins when both are set, as in bionic.
+    options.reserved_hint = (ext->flags & kDlextReservedAddress) == 0;
+  }
+  // FORCE_LOAD only skips bionic's match of an already-loaded library by its
+  // file (inode); a bare name is still found by soname first
+  // (find_loaded_library_by_soname ignores names with a '/'). So with a path,
+  // a library already loaded would be loaded a second time, which this loader
+  // cannot do (one object per name): that fails rather than returning the
+  // first copy. With a bare name the loaded library is returned, as bionic does.
+  if (ext != nullptr && (ext->flags & kDlextForceLoad) != 0 && filename != nullptr) {
+    if (const char* slash = std::strrchr(filename, '/')) {
+      if (gesher::elf::Find(slash + 1) != nullptr) return DlOpenUnsupported(kDlextForceLoad);
+    }
+  }
   std::string error;
   void* handle = gesher::elf::Load(filename, &error, options);
   if (handle == nullptr) {
@@ -1051,36 +1167,53 @@ __attribute__((noinline)) void* BIONIC_SYSV DlOpen(const char* filename, int fla
   return LoaderDlopen(filename, flags, __builtin_extract_return_addr(__builtin_return_address(0)));
 }
 
-// Android's LP64 android_dlextinfo layout, independent of the Windows off_t.
-struct BionicDlextinfo {
-  uint64_t flags;
-  void* reserved_addr;
-  uint64_t reserved_size;
-  int32_t relro_fd;
-  int32_t library_fd;
-  int64_t library_fd_offset;
-  gesher::elf::Namespace* library_namespace;
-};
-static_assert(sizeof(BionicDlextinfo) == 48);
-
+// android_dlopen_ext: dlopen with bionic's extended options (<android/dlext.h>).
+// RESERVED_ADDRESS and RESERVED_ADDRESS_HINT load the library into the caller's
+// reservation (LoadOptions::reserved_addr), USE_NAMESPACE in the given
+// classloader namespace; the other valid flags are not implemented and fail the
+// call (kDlextUnsupportedFlags).
 void* BIONIC_SYSV LoaderAndroidDlopenExt(const char* filename, int flags,
                                         const BionicDlextinfo* extinfo, const void* caller) {
-  constexpr uint64_t kUseNamespace = 0x200;
-  if (extinfo != nullptr && (extinfo->flags & ~kUseNamespace) != 0) {
-    t_dlerror = "android_dlopen_ext: requested extended flags are not supported";
-    t_has_dlerror = true;
-    return nullptr;
-  }
   gesher::elf::Namespace* name_space = nullptr;
-  if (extinfo != nullptr && (extinfo->flags & kUseNamespace) != 0) {
-    name_space = extinfo->library_namespace;
-    if (name_space == nullptr) {
-      t_dlerror = "android_dlopen_ext: USE_NAMESPACE requires a namespace";
-      t_has_dlerror = true;
-      return nullptr;
+  if (extinfo != nullptr) {
+    // bionic's do_dlopen checks the extended flags first (linker.cpp).
+    char message[160];
+    if ((extinfo->flags & ~kDlextValidFlags) != 0) {
+      std::snprintf(message, sizeof(message), "invalid extended flags to android_dlopen_ext: 0x%llx",
+                    static_cast<unsigned long long>(extinfo->flags));
+      return DlOpenFail(message);
+    }
+    if ((extinfo->flags & kDlextUseLibraryFd) == 0 && (extinfo->flags & kDlextUseLibraryFdOffset) != 0) {
+      std::snprintf(message, sizeof(message),
+                    "invalid extended flag combination (ANDROID_DLEXT_USE_LIBRARY_FD_OFFSET "
+                    "without ANDROID_DLEXT_USE_LIBRARY_FD): 0x%llx",
+                    static_cast<unsigned long long>(extinfo->flags));
+      return DlOpenFail(message);
+    }
+    if ((extinfo->flags & kDlextUseNamespace) != 0) {
+      name_space = extinfo->library_namespace;
+      if (name_space == nullptr) {
+        return DlOpenFail("ANDROID_DLEXT_USE_NAMESPACE is set but extinfo->library_namespace is null");
+      }
+    }
+    // Not implemented: fail before any lookup, so a library already loaded is
+    // not returned as if the flags had been honoured.
+    if ((extinfo->flags & kDlextUnsupportedFlags) != 0) {
+      return DlOpenUnsupported(extinfo->flags & kDlextUnsupportedFlags);
     }
   }
-  return DlOpenImpl(filename, flags, caller, name_space);
+  void* handle = DlOpenImpl(filename, flags, caller, name_space, extinfo);
+  if (TraceDl()) {
+    std::fprintf(stderr,
+                 "gesher dl: android_dlopen_ext(\"%s\", flags=0x%llx, reserved_addr=%p, "
+                 "reserved_size=0x%llx) = %s%s%s\n",
+                 filename ? filename : "(null)",
+                 extinfo ? static_cast<unsigned long long>(extinfo->flags) : 0ULL,
+                 extinfo ? extinfo->reserved_addr : nullptr,
+                 extinfo ? static_cast<unsigned long long>(extinfo->reserved_size) : 0ULL,
+                 handle ? "ok" : "null", handle ? "" : ": ", handle ? "" : t_dlerror.c_str());
+  }
+  return handle;
 }
 
 __attribute__((noinline)) void* BIONIC_SYSV AndroidDlopenExt(
@@ -1146,6 +1279,10 @@ __attribute__((noinline)) void* BIONIC_SYSV DlVSym(void* handle, const char* sym
   return LoaderDlvsym(handle, symbol, version,
                       __builtin_extract_return_addr(__builtin_return_address(0)));
 }
+// dlclose: libraries stay loaded for the life of the process, also one loaded
+// into a caller's reservation (android_dlopen_ext). The caller may unmap that
+// reservation after dlclose; the library then leaves every list
+// (gesher::elf::ForgetReservedMappings, from munmap).
 int BIONIC_SYSV DlClose(void*) { return 0; }
 const char* BIONIC_SYSV DlError() {
   if (!t_has_dlerror) return nullptr;
@@ -1234,9 +1371,47 @@ int64_t BIONIC_SYSV Syscall(int64_t nr, int64_t a1, int64_t a2, int64_t a3, int6
     converted.tv_nsec = static_cast<long>(guest->tv_nsec);
     host_timeout = &converted;
   }
-  return ::syscall(SYS_futex, reinterpret_cast<volatile int*>(a1), op,
-                   static_cast<int>(a3), host_timeout,
-                   reinterpret_cast<volatile int*>(a5), static_cast<int>(a6));
+  if (command != FUTEX_WAIT && command != FUTEX_WAIT_BITSET) {
+    return ::syscall(SYS_futex, reinterpret_cast<volatile int*>(a1), op,
+                     static_cast<int>(a3), host_timeout,
+                     reinterpret_cast<volatile int*>(a5), static_cast<int>(a6));
+  }
+  // A signal another thread directs at this one interrupts the wait, as on
+  // Linux: its handler runs here; then an untimed wait restarts if every
+  // handler that ran has SA_RESTART, and a timed one fails with EINTR (the
+  // kernel's -ERESTART_RESTARTBLOCK ignores SA_RESTART). An interruption that
+  // ran no handler restarts (a relative timeout counts from the start).
+  const bool relative = command == FUTEX_WAIT && host_timeout != nullptr;
+  const __int128 deadline = relative ? MonotonicNanos() +
+      static_cast<__int128>(converted.tv_sec) * 1000000000 + converted.tv_nsec : 0;
+  for (;;) {
+    ::gesher_futex_interrupt* cell = AttachSignalInterrupt();
+    long r = ::syscall(SYS_futex, reinterpret_cast<volatile int*>(a1), op,
+                       static_cast<int>(a3), host_timeout,
+                       reinterpret_cast<volatile int*>(a5), static_cast<int>(a6));
+    const int error = errno;
+    if (cell == nullptr) {
+      errno = error;
+      return r;
+    }
+    DetachSignalInterrupt();
+    // Also after a wake or timeout: a wake can overtake an interrupt request,
+    // and the signal it was for must not wait for some later delivery point.
+    const int ran = DeliverAfterInterrupt();
+    if (r != -1 || error != EINTR) {
+      errno = error;
+      return r;
+    }
+    if (ran == kHandlersWithoutRestart || (ran != kNoHandler && host_timeout != nullptr)) {
+      return errno = kEINTR, -1;
+    }
+    if (relative) {
+      const __int128 left = deadline - MonotonicNanos();
+      if (left <= 0) return errno = kETIMEDOUT, -1;
+      converted.tv_sec = static_cast<time_t>(left / 1000000000);
+      converted.tv_nsec = static_cast<long>(left % 1000000000);
+    }
+  }
 }
 
 void ReportUnresolved(const char* name) {
@@ -1284,6 +1459,7 @@ void RegisterLibc(SymbolTable& t) {
   ENTRY("aligned_alloc", AlignedAllocC11);
   ENTRY("malloc_usable_size", MallocUsableSize);
   ENTRY("mallinfo", Mallinfo);
+  ENTRY("mallopt", Mallopt);
   // mem/str.
   SELF(memcpy);
   SELF(memmove);
@@ -1402,6 +1578,8 @@ void RegisterLibc(SymbolTable& t) {
   ENTRY("open", Open);
   ENTRY("open64", Open);
   ENTRY("__open_2", Open);
+  ENTRY("creat", Creat);
+  ENTRY("creat64", Creat);
   ENTRY("close", Close);
   ENTRY("read", Read);
   ENTRY("write", Write);
@@ -1502,6 +1680,9 @@ struct BionicRegistry {
   std::unordered_map<std::string, SymbolTable> libraries;
 };
 
+// ננעל בקבוצת ה-fork (gesher/fork.h): הנעילה של הרישום, או null עד שהרישום נוצר.
+std::atomic<BionicRegistry*> g_registry_for_fork{nullptr};
+
 BionicRegistry& Registry() {
   static BionicRegistry* registry = [] {
     auto* state = new BionicRegistry();
@@ -1512,6 +1693,7 @@ BionicRegistry& Registry() {
     SymbolTable& liblog = state->libraries["liblog.so"];
     SymbolTable& libz = state->libraries["libz.so"];
     SymbolTable& libandroid = state->libraries["libandroid.so"];
+    SymbolTable& libstdcxx = state->libraries["libstdc++.so"];
     // Keep the original replacement order within every actual owner. The
     // process wrappers run last and retain the preceding libc definitions.
     RegisterExtra(libc);
@@ -1530,11 +1712,13 @@ BionicRegistry& Registry() {
     RegisterSocket(libc);
     RegisterAndroidNetwork(libandroid);
     RegisterDnsWire(libc);
+    RegisterCxx(libstdcxx);
     RegisterSignal(libc);
     RegisterTime(libc);
     RegisterSyscall(libc);
+    RegisterPtrace(libc);
     RegisterProcess(libc);
-    for (const SymbolTable* table : {&libc, &libm, &libdl, &libdl_android, &liblog, &libz, &libandroid}) {
+    for (const SymbolTable* table : {&libc, &libm, &libdl, &libdl_android, &liblog, &libz, &libandroid, &libstdcxx}) {
       for (const auto& entry : *table) state->aggregate[entry.first] = entry.second;
     }
     // These compatibility helpers are not exports of either supported LP64
@@ -1556,6 +1740,7 @@ BionicRegistry& Registry() {
     state->aggregate["__loader_android_dlopen_ext"] = reinterpret_cast<void*>(&LoaderAndroidDlopenExt);
     state->aggregate["__loader_dlsym"] = reinterpret_cast<void*>(&LoaderDlsym);
     state->aggregate["__loader_dlvsym"] = reinterpret_cast<void*>(&LoaderDlvsym);
+    g_registry_for_fork.store(state, std::memory_order_release);
     return state;
   }();
   return *registry;
@@ -1595,6 +1780,7 @@ const std::vector<ProviderDefinition>& ProviderDefinitions() {
       {"libdl_android.so", Visibility::kPrivate, {}},
       {"liblog.so", Visibility::kNdkPublic, {"libc.so", "libm.so", "libdl.so"}},
       {"libz.so", Visibility::kNdkPublic, {"libc.so", "libm.so", "libdl.so"}},
+      {"libstdc++.so", Visibility::kNdkPublic, {"libc.so", "libm.so", "libdl.so"}},
       {"libandroid.so", Visibility::kNdkPublic, {"liblog.so", "libc.so", "libm.so", "libdl.so"}},
       {"libnativewindow.so", Visibility::kNdkPublic, {"liblog.so", "libc.so", "libm.so", "libdl.so"}},
       {"libEGL.so", Visibility::kNdkPublic,
@@ -1664,6 +1850,11 @@ void RegisterProviders() {
 }
 }  // namespace
 
+std::mutex* RegistryMutexForFork() {
+  BionicRegistry* registry = g_registry_for_fork.load(std::memory_order_acquire);
+  return registry != nullptr ? &registry->mutex : nullptr;
+}
+
 void* LookupBionicSymbol(const char* name) {
   if (name == nullptr) return nullptr;
   BionicRegistry& registry = Registry();
@@ -1692,7 +1883,11 @@ void InstallBionicShim() {
   std::call_once(once, [] {
     Registry();
     RegisterProviders();
-    gesher::elf::SetBionicResolver([](const char* name) { return LookupBionicSymbol(name); });
+    gesher::elf::SetBionicResolver([](const char* name) {
+      // The arm64 stand-in libart.so's imports, only while it loads (ADR 0086).
+      if (void* p = ResolveArtShimImport(name)) return p;
+      return LookupBionicSymbol(name);
+    });
     gesher::elf::SetUnresolvedHandler(ReportUnresolved);
     gesher::elf::SetRawSyscallHandler(RawSyscallX64);
     InstallSignalHook(false);
@@ -1700,3 +1895,10 @@ void InstallBionicShim() {
 }
 
 }  // namespace gesher::bionic
+
+// fork (gesher/fork.h).
+GESHER_FORK_LOCK(gesher::kForkOrderSubsystem, std::mutex, gesher::bionic::g_aligned_mutex);
+GESHER_FORK_LOCK(gesher::kForkOrderSubsystem, std::mutex, gesher::bionic::g_random_mutex);
+GESHER_FORK_LOCK(gesher::kForkOrderSubsystem, std::mutex, gesher::bionic::g_atexit_mutex);
+// מרשם הספריות של ה-shim (#107): ננעל בזמן חיפוש סמלים, ולכן ילד של fork לא יכול לרשת אותו נעול.
+GESHER_FORK_LOCK_PTR(gesher::kForkOrderSubsystem, std::mutex, gesher::bionic::RegistryMutexForFork());

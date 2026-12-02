@@ -221,7 +221,9 @@ int main(int argc, char** argv) {
   Check(GuestOpen(a, "libdl.so", 0x40000000) == nullptr, "guest flags are validated instead of discarded");
   dlerror_entry();
   BionicDlextinfo ext{};
-  ext.flags = 1;
+  // WRITE_RELRO is valid but not implemented. RESERVED_ADDRESS is (#458), and a library
+  // that is already loaded is returned whatever reservation the call offers.
+  ext.flags = 0x4;
   Check(extopen_entry("libdl.so", 2, &ext) == nullptr,
         "unimplemented extended flags fail instead of being silently ignored");
   dlerror_entry();

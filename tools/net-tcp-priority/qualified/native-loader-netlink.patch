@@ -1,0 +1,34 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7432eafaf..6274f4b10 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -271,0 +272,21 @@ target_link_libraries(elf_load_transaction_failure_test PRIVATE gesher_elf_trans
++# Original version-script DSOs cover public lookup and relocation matching; the
++# companion driver calls the actual three-argument libdl shim entry points.
++add_executable(elf_versions_test tests/native/elf_versions_test.cc)
++target_compile_options(elf_versions_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(elf_versions_test PRIVATE gesher_elf)
++add_executable(elf_dlvsym_test tests/native/elf_dlvsym_test.cc)
++target_compile_options(elf_dlvsym_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(elf_dlvsym_test PRIVATE gesher_bionic)
++
++# Valid original namespace graphs and a separately linked full libdl driver.
++add_executable(elf_namespaces_test tests/native/elf_namespaces_test.cc)
++target_compile_options(elf_namespaces_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(elf_namespaces_test PRIVATE gesher_elf)
++add_executable(guest_libdl_namespaces_test tests/native/guest_libdl_namespace_test.cc)
++target_compile_options(guest_libdl_namespaces_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(guest_libdl_namespaces_test PRIVATE gesher_bionic gesher_elf)
++add_executable(native_activity_guest_test tests/native/native_activity_guest_test.cc)
++target_include_directories(native_activity_guest_test PRIVATE compat/bionic)
++target_compile_options(native_activity_guest_test PRIVATE -Wall -Wextra -Werror)
++target_link_libraries(native_activity_guest_test PRIVATE gesher_bionic gesher_elf)
++
+diff --git a/tests/windows/tracks/44-native2.ps1 b/tests/windows/tracks/44-native2.ps1
+index 34801e366..89f99a71f 100644
+--- a/tests/windows/tracks/44-native2.ps1
++++ b/tests/windows/tracks/44-native2.ps1
+@@ -77 +77,2 @@ foreach ($a in $abis) {
+-    '-Xint', '-Xusejit:false', '-cp', (NoDrive "$n2/native2-test.dex"), 'gesher.Native2Test',
++    '-Xint', '-Xusejit:false', "-Djava.library.path=$(NoDrive "$n2/$($a.Abi)")",
++    '-cp', (NoDrive "$n2/native2-test.dex"), 'gesher.Native2Test',

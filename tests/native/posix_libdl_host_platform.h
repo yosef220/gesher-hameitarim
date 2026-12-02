@@ -30,6 +30,18 @@ inline BOOL FreeLibrary(HMODULE) { ++pe_closes; return 1; }
 inline BOOL EnumProcessModules(HANDLE, HMODULE*, DWORD, DWORD* needed) { *needed = 0; return 1; }
 inline BOOL GetModuleHandleExW(DWORD, LPCWSTR, HMODULE*) { return 0; }
 inline DWORD GetModuleFileNameW(HMODULE, wchar_t*, DWORD) { return 0; }
+// A relative dlopen path is made absolute (gesher_dlopen_host); the fixture's paths already are, so the seam
+// returns the path itself, or the needed size when the buffer is too small, as GetFullPathNameW does.
+constexpr DWORD ERROR_FILENAME_EXCED_RANGE = 206;
+constexpr DWORD ERROR_MOD_NOT_FOUND = 126;
+inline void SetLastError(DWORD) {}
+inline DWORD GetFullPathNameW(LPCWSTR path, DWORD size, wchar_t* buffer, wchar_t**) {
+  std::size_t length = 0;
+  while (path[length] != L'\0') ++length;
+  if (length + 1 > size) return static_cast<DWORD>(length + 1);
+  for (std::size_t i = 0; i <= length; ++i) buffer[i] = path[i];
+  return static_cast<DWORD>(length);
+}
 namespace gesher {
 inline std::wstring Widen(const char* text) {
   const std::string value(text);

@@ -11,7 +11,9 @@
 #include <vector>
 #include "elf_types.h"
 
-inline std::recursive_mutex g_mutex;
+// The loader's recursive lock; its held-by-this-thread count is not used by lookup.
+using LoaderMutex = std::recursive_mutex;
+inline LoaderMutex g_mutex;
 
 enum class LookupStatus { kNotFound, kResolved, kUnavailable };
 struct SymbolVersion { uint32_t hash; const char* name; const char* provider; };
@@ -43,6 +45,7 @@ struct Library {
   uint64_t bloom = ~uint64_t{0};
   uint32_t bucket = 0;
   void* (*resolver)() = nullptr;
+  bool retired = false;  // a retired object names nothing; never set here
 };
 
 // Every descriptor in this graph/resource gate is an available ELF of the

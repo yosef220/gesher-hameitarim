@@ -41,9 +41,10 @@ def lookup_section(source: str, scope: str | None = None) -> str:
     adapter = '''
 void* LookupScoped(Library* library, const char* name, const char* version,
                     LookupKind, const LoaderContext&, std::string*, LookupStatus* status = nullptr) {
-  std::lock_guard<std::recursive_mutex> lock(g_mutex);
+  std::lock_guard<LoaderMutex> lock(g_mutex);
   if (status) *status = LookupStatus::kNotFound;
-  if (library == nullptr || name == nullptr) return nullptr;
+  // As production's LookupScoped: a retired handle (its caller-owned reservation was unmapped) names nothing.
+  if (library == nullptr || name == nullptr || library->retired) return nullptr;
   const SymbolVersion requested{version ? SysvHash(version) : 0, version, nullptr};
   const auto result = LookupGraph(library, library->name_space, name, version ? &requested : nullptr,
                                  Architecture::kAuto);
