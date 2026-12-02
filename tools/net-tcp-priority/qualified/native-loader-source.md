@@ -1,3 +1,11 @@
+> **הערה של מיזוג (דצמבר 2026):** המעבר הזה הופק מחדש לעץ המשולב של #107 מעל ענף הרענון (`regen_loader.py`). נקודת ההתחלה היא עכשיו
+> `38476863146a15dadc12960028d261dd516c1c1a` (ענף `topic/refresh-wave6`, שכבר כוללת את נרמול memmem, את שכבת ה-stdio המשותף ואת שכבת ה-netlink), ו-`feature_head`
+> הוא ראש ה-PR המקורי, `f164190a50c3c84df6ad7205c71c278b50aafd4a`. השכבה הזאת מתהפכת **ראשונה**, לפני ה-netlink, הזהות, ה-memfd וה-stdio המשותף (שמקבלות את הבתים שהיא מניבה),
+> ו-`shim.cc` נבדק אחרי הסרת נרמול memmem, כמו בשכבה המקורית. `stdio_bionic.cc` נעוץ גם בשכבת ה-stdio המשותף, ולכן ההשוואה להכשרת ה-OFD נעשית שם.
+> נוסף `native-loader-netlink.patch`, כי `CMakeLists.txt` ו-`tests/windows/tracks/44-native2.ps1` נעוצים בשכבת ה-netlink, והיא ישנה יותר.
+> הטקסט האנגלי שמתחת נכתב על ידי palmoni5 לגרסה המקורית (בסיס `b88d0083d`, וראש `1084f49a5`), והמזהים והגיבובים שבו אינם עדכניים:
+> המזהים המחייבים הם אלה שב-`native-loader-source.json`.
+
 # Native loader integration source transition
 
 PR107's classloader namespaces and actual library providers change four files
