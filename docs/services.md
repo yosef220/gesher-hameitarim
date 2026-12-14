@@ -211,6 +211,7 @@ built in framework.yml).
 | `jobscheduler` | `JobSchedulerService` | constraints: the net track's ConnectivityManager networks (`WindowsNetworks`; the Network List Manager without them), `GetSystemPowerStatus`, `GetLastInputInfo`; content URI triggers from `content` |
 | `content` | `ContentService`, `SyncManager` | (none: observers and `notifyChange` in the system server, hwsvc2; apps' sync adapters) |
 | `vibrator_manager` | `VibratorManagerService` | (none: a device without a vibrator; hwsvc2) |
+| `wallpaper` | `WallpaperService` | (none: a device without an Android wallpaper. `isWallpaperSupported` and `isSetWallpaperAllowed` answer false, queries answer none, color listeners are accepted and never fire, and changing the wallpaper fails with `SecurityException`. Without it `WallpaperManager` has no `Globals` and `addOnColorsChangedListener` throws a NullPointerException at app start) |
 | `usb` | `UsbService` | (none: AOSP's UsbService with no host, device or port manager, as on an emulator; issue #303) |
 | `clipboard` | `ClipboardService` | CF_UNICODETEXT and CF_HTML, `AddClipboardFormatListener` |
 | `notification` | `NotificationManagerService`, `NotificationIcons`, `NotificationStore` | toasts of `Gesher.App.<package>` (WinRT `ToastNotificationManager`), `HKCU\Software\Classes\AppUserModelId\<id>` with `CustomActivator`; Gesher's toast activator (COM, `devsvc_activator.c`; the installer's LocalServer32 runs `gesher-app toast-activated`) |

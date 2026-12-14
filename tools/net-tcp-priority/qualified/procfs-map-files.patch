@@ -1,0 +1,65 @@
+diff --git a/compat/posix/src/procfs.cc b/compat/posix/src/procfs.cc
+index efd62e3b8..cca3fc9ba 100644
+--- a/compat/posix/src/procfs.cc
++++ b/compat/posix/src/procfs.cc
+@@ -543,0 +544,31 @@ std::string Maps() {
++// /proc/self/map_files: a link per mapped file region, named "<start>-<end>" in
++// lower-case hex without padding, to the path of the mapped file. Anonymous
++// regions and files without a Linux path have no entry (as on Linux, where
++// only file-backed mappings do).
++struct MapFileEntry {
++  std::string name;
++  std::string target;
++};
++
++std::vector<MapFileEntry> MapFiles() {
++  std::vector<MapFileEntry> entries;
++  system_linker::EnsureMapped();
++  SYSTEM_INFO si;
++  GetSystemInfo(&si);
++  auto* address = static_cast<char*>(si.lpMinimumApplicationAddress);
++  MEMORY_BASIC_INFORMATION info;
++  while (address < si.lpMaximumApplicationAddress &&
++         VirtualQuery(address, &info, sizeof(info)) == sizeof(info)) {
++    char* base = static_cast<char*>(info.BaseAddress);
++    address = base + info.RegionSize;
++    if (info.State == MEM_FREE) continue;
++    if (info.Type != MEM_IMAGE && info.Type != MEM_MAPPED) continue;
++    std::string target = MappedFile(base);
++    if (target.empty() || target[0] != '/') continue;
++    entries.push_back({Format("%llx-%llx", reinterpret_cast<unsigned long long>(base),
++                              reinterpret_cast<unsigned long long>(address)),
++                       target});
++  }
++  return entries;
++}
++
+@@ -810 +841 @@ struct Node {
+-  std::string link;  // "exe", "cwd", "fd"
++  std::string link;  // "exe", "cwd", "fd", "map_file" (its path is in `file`)
+@@ -884,0 +916 @@ Node Lookup(const std::wstring& name, bool list) {
++      Add(&n.entries, "map_files", DT_DIR);
+@@ -910,0 +943,7 @@ Node Lookup(const std::wstring& name, bool list) {
++    if (p[2] == "map_files") {
++      n.type = kDir;
++      if (list) {
++        for (const MapFileEntry& e : MapFiles()) Add(&n.entries, e.name, DT_LNK);
++      }
++      return n;
++    }
+@@ -919,0 +959,10 @@ Node Lookup(const std::wstring& name, bool list) {
++  if (p[2] == "map_files" && p.size() == 4) {
++    for (const MapFileEntry& e : MapFiles()) {
++      if (e.name != p[3]) continue;
++      n.type = kLink;
++      n.link = "map_file";
++      n.file = e.target;
++      return n;
++    }
++    return n;
++  }
+@@ -1027,0 +1077,4 @@ bool ReadLink(const std::wstring& name, std::string* target) {
++  if (n.link == "map_file") {
++    *target = n.file;
++    return true;
++  }

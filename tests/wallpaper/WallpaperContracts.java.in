@@ -1,0 +1,74 @@
+/*
+ * Copyright (C) 2026 The Gesher HaMeitarim Authors (גשר המיתרים); SPDX-License-Identifier: LicenseRef-PolyForm-Strict-1.0.0
+ */
+package com.gesher.server;
+
+import android.app.IWallpaperManagerCallback;
+import android.content.ComponentName;
+import java.util.List;
+
+/** חוזי המארח של WallpaperService: מכשיר בלי טפט של אנדרואיד, בלי לדווח הצלחה על מה שלא קרה. */
+public final class WallpaperContracts {
+    private static int failed;
+
+    private static void check(String name, boolean ok) {
+        System.out.println((ok ? "PASS  " : "FAIL  ") + "wallpaper: " + name);
+        if (!ok) failed++;
+    }
+
+    private static boolean throwsSecurity(Runnable action) {
+        try {
+            action.run();
+            return false;
+        } catch (SecurityException expected) {
+            return true;
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        WallpaperService service = new WallpaperService();
+
+        check("הטפט לא נתמך, ולכן אפליקציה שבודקת לא שולחת",
+                !service.isWallpaperSupported("com.example.app"));
+        check("אסור לאפליקציה לקבוע טפט", !service.isSetWallpaperAllowed("com.example.app"));
+
+        check("אין מזהה טפט: -1", service.getWallpaperIdForUser(1, 0) == -1
+                && service.getWallpaperIdForUser(2, 0) == -1);
+        check("אין צבעי טפט", service.getWallpaperColors(1, 0, 0) == null);
+        check("אין מידע על טפט חי", service.getWallpaperInfo(0) == null);
+        check("אין טפט בשם ואין טפט למסך הנעילה",
+                !service.hasNamedWallpaper("x") && !service.lockScreenWallpaperExists());
+
+        check("קובץ הטפט לא נמסר (null), כך ש-setBitmap מדווח שלא נקבע",
+                service.getWallpaperWithFeature("com.example.app", null,
+                        new IWallpaperManagerCallback.Default(), 1, null, 0, false) == null
+                && service.setWallpaper("n", "com.example.app", new int[4], List.of(), false, null,
+                        0, null, 1) == null);
+
+        // רישום מאזין צבעים מתקבל (זה מה שחסר לאפליקציות שקורסות בלי השירות) ולא יופעל.
+        IWallpaperManagerCallback callback = new IWallpaperManagerCallback.Default();
+        boolean registered;
+        try {
+            service.registerWallpaperColorsCallback(callback, 1, 0);
+            service.unregisterWallpaperColorsCallback(callback, 1, 0);
+            registered = true;
+        } catch (RuntimeException e) {
+            registered = false;
+        }
+        check("רישום מאזין צבעים וביטולו מתקבלים בלי חריג", registered);
+
+        check("שינוי הטפט נכשל ב-SecurityException, ולא מדווח הצלחה",
+                throwsSecurity(() -> service.setWallpaperComponent(
+                        new ComponentName("com.example", "com.example.Wallpaper")))
+                && throwsSecurity(() -> service.clearWallpaper("com.example.app", 1, 0))
+                && throwsSecurity(() -> service.setWallpaperComponentChecked(null,
+                        "com.example.app", 1, 0))
+                && throwsSecurity(() -> service.setWallpaperDimAmount(0.5f)));
+
+        if (failed != 0) {
+            System.out.println("FAIL: " + failed + " חוזים נכשלו");
+            System.exit(1);
+        }
+        System.out.println("0 test(s) failed");
+    }
+}

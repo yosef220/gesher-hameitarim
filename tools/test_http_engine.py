@@ -121,13 +121,16 @@ def main():
                 }
             }''')
         sources = list((ROOT / 'app/java/android/net/http').glob('*.java'))
+        # Http2Transport decodes Content-Encoding: br with the bundled org.brotli.dec.
+        brotli_sources = sorted((ROOT / 'app/java/org/brotli/dec').glob('*.java'))
+        sources += brotli_sources
         if args.source_ref:
             # Compile the complete unchanged historical HTTP package. New helper
             # sources must not accidentally supply part of the measured engine.
             names = subprocess.run(['git', 'ls-tree', '-r', '--name-only', args.source_ref,
                                     '--', 'app/java/android/net/http'], cwd=ROOT,
                                    capture_output=True, text=True, check=True).stdout.splitlines()
-            sources = []
+            sources = list(brotli_sources)
             for name in names:
                 if not name.endswith('.java'):
                     continue

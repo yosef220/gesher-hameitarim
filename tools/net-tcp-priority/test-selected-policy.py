@@ -357,6 +357,23 @@ def preceding_gles_property_source():
   subprocess.run(['git','apply','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
   assert (work/path).read_bytes()==source,'gles property transition does not reproduce: '+path
  return previous
+# /proc/self/map_files (wave 6, item 11) adds one helper and four lookups to
+# procfs.cc, which the OFD receipt pins by digest. Reverse only that exact patch
+# to recover the receipt's bytes; any other change to procfs.cc still fails.
+PROCFS_MAP_FILES_PATCH='tools/net-tcp-priority/qualified/procfs-map-files.patch'
+PROCFS_MAP_FILES_PATCH_SHA256='19508b920e6a1542851ab66eff9a3d54c0a77da6d294998c17473bba9819075a'
+def preceding_procfs_source(actual):
+ path='compat/posix/src/procfs.cc'
+ patch=(ROOT/PROCFS_MAP_FILES_PATCH).read_bytes()
+ assert hashlib.sha256(patch).hexdigest()==PROCFS_MAP_FILES_PATCH_SHA256,'procfs map_files transition changed'
+ assert [line.decode().split(' b/',1)[1] for line in patch.splitlines() if line.startswith(b'diff --git ')]==[path]
+ with tempfile.TemporaryDirectory(prefix='gesher-procfs-qualification-') as temporary:
+  work=Path(temporary)
+  (work/path).parent.mkdir(parents=True)
+  (work/path).write_bytes(actual)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','--check','-'],input=patch,cwd=work,check=True,capture_output=True)
+  subprocess.run(['git','apply','--reverse','--unidiff-zero','-'],input=patch,cwd=work,check=True,capture_output=True)
+  return (work/path).read_bytes()
 def preceding_logging_property_source():
  path='compat/posix/src/system_properties.cc'
  source=preceding_gles_property_source()
@@ -478,6 +495,7 @@ def preceding_ofd_sources():
  for path,digest in qualification['source_sha256'].items():
   actual=preceding[path] if path in preceding else (ROOT/path).read_bytes()
   if path=='compat/posix/src/system_properties.cc':actual=preceding_logging_property_source()
+  if path=='compat/posix/src/procfs.cc':actual=preceding_procfs_source(actual)
   if path=='compat/bionic/shim.cc':actual=preceding_memmem_source(actual)
   assert hashlib.sha256(actual).hexdigest()==digest,path
  with tempfile.TemporaryDirectory(prefix='gesher-ofd-qualification-') as temporary:
