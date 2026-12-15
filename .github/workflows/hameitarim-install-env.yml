@@ -9,9 +9,9 @@
 #     הכשל שייך לנתיב בעברית
 #   - כונן שאינו NTFS (דיסק-און-קי): התקנה ופתיחה של APK מכונן exFAT ומכונן FAT32 (#306, ‏#456),
 #     והגרסה הניידת כשכל הקבצים שלה על exFAT (#417)
-# הסקריפטים והתיעוד: tests/install-env. התוצאות עולות כ-artifacts (install-env-*), עם הלוגים של גשר.
+# הסקריפטים: tests/install-env. התיעוד: docs/he/13-install-env-tests.md. התוצאות עולות כ-artifacts (install-env-*), עם הלוגים של גשר.
 #
-# לא בונה את המוצר ולא מריץ את ci.yml: שלוש משימות Windows, על מתקין שכבר פורסם.
+# לא בונה את המוצר ולא מריץ את ci.yml: שלוש משימות Windows, על מתקין של גרסה שפורסמה או של ריצת ci.yml (run_id).
 name: hameitarim-install-env
 
 on:
