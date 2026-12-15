@@ -209,5 +209,112 @@ class WindowsProtocolTests(unittest.TestCase):
                     kernel.CloseHandle(handle)
 
 
+# קורא בתהליך נפרד. הוא קורא את תיבת הדואר בלי הפסקה, דרך read_json של הפרוטוקול כמו
+# הצד הקורא ב-benchmark וב-fixture, וסופר כל קריאה שנכשלה. FileNotFoundError נספר לחוד:
+# זה הכשל שנראה ב-CI ב-Windows, כשהקובץ היה קיים גם לפני ההחלפה וגם אחריה.
+CONCURRENT_READER = r'''
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import protocol_io
+path, ready, done = (Path(value) for value in sys.argv[2:5])
+report = {"reads": 0, "missing": 0, "errors": {}, "backwards": 0, "distinct": 0, "examples": []}
+seen, last = set(), -1
+ready.write_text("ready")
+while not done.exists():
+    try:
+        message = protocol_io.read_json(path, deadline=time.monotonic() + 10)
+    except (OSError, ValueError) as error:
+        if isinstance(error, FileNotFoundError):
+            report["missing"] += 1
+        else:
+            key = f"{type(error).__name__} winerror={getattr(error, 'winerror', None)}"
+            report["errors"][key] = report["errors"].get(key, 0) + 1
+        report["examples"] = (report["examples"] + [str(error)])[:3]
+        continue
+    report["reads"] += 1
+    report["backwards"] += message["sequence"] < last
+    last = message["sequence"]
+    seen.add(last)
+report["distinct"] = len(seen)
+print(json.dumps(report))
+'''
+
+
+class ConcurrentMailboxTests(unittest.TestCase):
+    """תיבת דואר שפורסמה לא נעלמת מקורא מקביל בזמן שהכותב מחליף אותה."""
+    # בריצות ה-CI שנכשלו, קורא שקרא כל 5 עד 10 מילישניות פגע בחלון בערך פעם ב-200 החלפות.
+    # הקורא כאן קורא בלי הפסקה, ולכן מספר ההחלפות הזה מספיק כדי לפגוש חלון כזה אם הוא קיים.
+    REPLACEMENTS = 2000
+    POWERSHELL_REPLACEMENTS = 400
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="gesher-protocol-race-")
+        self.folder = Path(self.temporary.name)
+        self.path = self.folder / "ack.json"
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def reader_report(self, publish):
+        protocol.write_json(self.path, {"sequence": 0}, deadline=time.monotonic() + 10)
+        ready, done = self.folder / "reader.ready", self.folder / "writer.done"
+        for marker in (ready, done):
+            marker.unlink(missing_ok=True)
+        reader = subprocess.Popen([sys.executable, "-c", CONCURRENT_READER, str(Path(__file__).resolve().parent),
+                                   str(self.path), str(ready), str(done)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 30
+            while not ready.exists():
+                self.assertIsNone(reader.poll(), "concurrent reader exited before its first read")
+                self.assertLess(time.monotonic(), deadline, "concurrent reader did not start")
+                time.sleep(.01)
+            publish()
+        finally:
+            done.touch()
+            try:
+                stdout, stderr = reader.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                reader.kill()
+                reader.communicate()
+                raise
+        self.assertEqual(reader.returncode, 0, stderr[-8192:])
+        return json.loads(stdout)
+
+    def assert_mailbox_never_missing(self, report, writer, replacements):
+        details = f"{writer}, {replacements} replacements, reader {json.dumps(report, sort_keys=True)}"
+        # שורת נתונים גם כשהבדיקה עוברת, כדי שהלוג של ה-CI יראה כמה קריאות חפפו להחלפות.
+        print(f"concurrent mailbox reader: {details}", file=sys.stderr, flush=True)
+        self.assertEqual(report["missing"], 0, details)
+        self.assertEqual(report["errors"], {}, details)
+        self.assertEqual(report["backwards"], 0, details)
+        self.assertGreater(report["distinct"], 1, details)  # הקריאות חפפו להחלפות.
+
+    def test_python_publication_never_hides_the_mailbox_from_a_concurrent_reader(self):
+        def publish():
+            for sequence in range(1, self.REPLACEMENTS + 1):
+                protocol.write_json(self.path, {"sequence": sequence}, deadline=time.monotonic() + 10)
+        self.assert_mailbox_never_missing(self.reader_report(publish), "protocol_io.write_json", self.REPLACEMENTS)
+
+    @unittest.skipUnless(os.name == "nt", "The adapter publication runs on Windows")
+    def test_powershell_adapter_publication_never_hides_the_mailbox_from_a_concurrent_reader(self):
+        script = ROOT / "tests/e2e/performance-protocol.test.ps1"
+        value = self.folder / "value.json"
+        value.write_text('{"sequence":0}')
+        for shell in ("pwsh", "powershell.exe"):
+            with self.subTest(shell=shell):
+                executable = shutil.which(shell)
+                self.assertIsNotNone(executable, f"Required Windows protocol writer missing: {shell}")
+
+                def publish():
+                    written = subprocess.run([executable, "-NoProfile", "-File", str(script), "-Action", "Write",
+                                              "-Path", str(self.path), "-ValueFile", str(value),
+                                              "-Count", str(self.POWERSHELL_REPLACEMENTS)],
+                                             capture_output=True, text=True, timeout=180)
+                    self.assertEqual(written.returncode, 0, (written.stdout + written.stderr)[-8192:])
+                self.assert_mailbox_never_missing(self.reader_report(publish), shell, self.POWERSHELL_REPLACEMENTS)
+
+
 if __name__ == "__main__":
     unittest.main()

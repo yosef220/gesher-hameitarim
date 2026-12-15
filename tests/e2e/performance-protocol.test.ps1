@@ -2,7 +2,8 @@
 param(
   [ValidateSet('SelfTest', 'Read', 'Write')] [string] $Action = 'SelfTest',
   [string] $Path,
-  [string] $ValueFile
+  [string] $ValueFile,
+  [int] $Count = 1
 )
 $ErrorActionPreference = 'Stop'
 $source = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'tools/perf/e2e-workload.ps1'
@@ -21,7 +22,12 @@ if ($Action -ne 'SelfTest') {
     ReadPerfJson $Path ([Diagnostics.Stopwatch]::StartNew()) | ConvertTo-Json -Depth 20 -Compress
   } else {
     $value = [IO.File]::ReadAllText($ValueFile) | ConvertFrom-Json
-    WritePerfJson ([IO.Path]::GetFileName($Path)) $value ([Diagnostics.Stopwatch]::StartNew())
+    # Count: כמה החלפות ברצף, לבדיקה עם קורא מקביל (test_protocol.py). כל הודעה מקבלת מספר
+    # רצף, כדי שהקורא יוכל לראות שהקריאות שלו חפפו להחלפות.
+    for ($sequence = 1; $sequence -le $Count; $sequence++) {
+      if ($Count -gt 1) { $value | Add-Member -NotePropertyName sequence -NotePropertyValue $sequence -Force }
+      WritePerfJson ([IO.Path]::GetFileName($Path)) $value ([Diagnostics.Stopwatch]::StartNew())
+    }
   }
   exit 0
 }
