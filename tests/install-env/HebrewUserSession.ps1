@@ -223,15 +223,29 @@ namespace Hameitarim {
     }
     $script:Report.start_menu_folder = $appsFolder
     $script:Report.start_menu_shortcuts = $shortcuts
-    foreach ($shortcut in $shortcuts) {
-        Write-Session "קיצור: $($shortcut.name) | Shell.Application: '$($shortcut.target)' '$($shortcut.arguments)' | WScript.Shell: '$($shortcut.wscript_arguments)'"
+    # קריאה שנכשלה נרשמת עם השגיאה, ולא כארגומנטים ריקים.
+    $readBy = {
+        param($Shortcut, [string] $Way)
+        if ($Way -eq 'wscript') {
+            if ($Shortcut.wscript_error) { "נכשל ($($Shortcut.wscript_error))" } else { "החזיר '$($Shortcut.wscript_arguments)'" }
+        } elseif ($Shortcut.shell_application_error) { "נכשל ($($Shortcut.shell_application_error))" } else { "החזיר '$($Shortcut.target)' '$($Shortcut.arguments)'" }
     }
+    foreach ($shortcut in $shortcuts) {
+        Write-Session "קיצור: $($shortcut.name) | Shell.Application: $(& $readBy $shortcut 'shell') | WScript.Shell: $(& $readBy $shortcut 'wscript')"
+    }
+    $unreadable = @($shortcuts | Where-Object { $_.shell_application_error })
     foreach ($package in $appList) {
         $found = @($shortcuts | Where-Object { $_.arguments -match "(^|\s)launch $([regex]::Escape($package))$" })
         if ($found) {
-            Add-Result "INFO  קיצור בתפריט התחל ל-$($package): $($found[0].name), נקרא דרך Shell.Application ('$($found[0].target)' '$($found[0].arguments)'). ‏WScript.Shell, שה-e2e קרא בו קודם, החזיר '$($found[0].wscript_arguments)'"
+            Add-Result "INFO  קיצור בתפריט התחל ל-$($package): $($found[0].name), נקרא דרך Shell.Application ('$($found[0].target)' '$($found[0].arguments)'). ‏WScript.Shell, שה-e2e קרא בו קודם, $(& $readBy $found[0] 'wscript')"
         } else {
-            Add-Result "INFO  קיצור בתפריט התחל ל-$($package): לא נמצא ב-$appsFolder גם דרך Shell.Application ($($shortcuts.Count) קיצורים בתיקייה)"
+            # קיצור ש-Shell.Application לא הצליח לקרוא יכול להיות הקיצור של האפליקציה הזאת.
+            $note = if ($unreadable) {
+                $which = if ($unreadable.Count -eq 1) { 'אחד מהם' } else { "$($unreadable.Count) מהם" }
+                ". ‏Shell.Application לא הצליח לקרוא $which, ולכן ייתכן שהקיצור ביניהם ($($unreadable[0].name): $($unreadable[0].shell_application_error))"
+            } else { '' }
+            $inFolder = if ($shortcuts.Count -eq 1) { 'קיצור אחד בתיקייה' } else { "$($shortcuts.Count) קיצורים בתיקייה" }
+            Add-Result "INFO  קיצור בתפריט התחל ל-$($package): לא נמצא ב-$appsFolder גם דרך Shell.Application ($inFolder)$note"
         }
     }
 
@@ -286,10 +300,12 @@ namespace Hameitarim {
     # המכשיר כותב את system_server.log מההתחלה בכל עלייה, וההתקנה מההורדות (שלב 4) העלתה אותו
     # מחדש. לכן נקראים גם העותקים שה-e2e שמר בסוף שלו, וגם הלוג הנוכחי. כשהמכשיר לא עלה מחדש
     # מאז (בלי שלב 4, או כשהוא נכשל לפני העלייה), הלוג הנוכחי ממשיך את העותק, ולכן נקרא רק הוא,
-    # כדי ששום שורה לא תיספר פעמיים. עותק שנלקח באמצע כתיבה של שורה נגמר בשורה חלקית, ולכן
-    # משווים רק את השורות השלמות שבו. ה-e2e שומר את העותק לפני שהוא מכבה את המכשיר, ומה שנרשם
-    # בין ההעתקה לעלייה הבאה לא נשמר. ‏dexopt.log נשמר בין עליות, ויש בו כל הפעלה של dex2oat ושל
-    # profman, עם הארגומנטים שגשר העביר לה. השורה שלה נכתבת לפני שהכלי מתחיל.
+    # כדי ששום שורה לא תיספר פעמיים. עותק שנלקח באמצע כתיבה של שורה נגמר בשורה חלקית, ואם היא
+    # נחתכה באמצע תו בעברית, העותק כבר לא תחילת הלוג הנוכחי. לכן משווים רק את השורות השלמות שבו.
+    # מאותה סיבה כל לוג נקרא רק עד השורה השלמה האחרונה שלו: תוצאה שנחתכה לפני קוד היציאה לא
+    # נספרת כהצלחה. ה-e2e שומר את העותק לפני שהוא מכבה את המכשיר, ומה שנרשם בין ההעתקה לעלייה
+    # הבאה לא נשמר. ‏dexopt.log נשמר בין עליות, ויש בו כל הפעלה של dex2oat ושל profman, עם
+    # הארגומנטים שגשר העביר לה. השורה שלה נכתבת לפני שגשר בודק אם לבטל אותה, ולפני שהכלי מתחיל.
     $logs = Join-Path $profileRoot 'logs'
     $readLog = { param([string] $Path) "$(Get-Content -Raw -LiteralPath $Path -Encoding utf8 -ErrorAction SilentlyContinue)" }
     $completeLines = { param([string] $Text) $Text.Substring(0, $Text.LastIndexOf("`n") + 1) }
@@ -297,14 +313,29 @@ namespace Hameitarim {
     $currentText = & $readLog $currentLog
     $serverLogFiles = @(Get-ChildItem -LiteralPath $e2eOut -Filter 'system_server*.log' -File -ErrorAction SilentlyContinue |
         Where-Object {
-            $copy = & $completeLines (& $readLog $_.FullName)
-            -not ($copy -and $currentText.StartsWith($copy, [StringComparison]::Ordinal))
+            $text = & $readLog $_.FullName
+            $copy = & $completeLines $text
+            -not (($copy -and $currentText.StartsWith($copy, [StringComparison]::Ordinal)) -or
+                $currentText.StartsWith($text, [StringComparison]::Ordinal))
         } |
         ForEach-Object { $_.FullName })
     if (Test-Path -LiteralPath $currentLog) { $serverLogFiles += $currentLog }
     $script:Report.server_logs_read = @($serverLogFiles)
-    $serverLog = @($serverLogFiles | ForEach-Object { & $readLog $_ }) -join "`n"
-    $dexoptLog = & $readLog (Join-Path $logs 'dexopt.log')
+    $serverLog = @($serverLogFiles | ForEach-Object {
+        $text = & $readLog $_
+        $whole = & $completeLines $text
+        $tail = $text.Substring($whole.Length)
+        if ($tail.Trim()) {
+            $label = if ($_ -eq $currentLog) { 'הלוג הנוכחי של שרת המערכת' } else { "העותק $_" }
+            Add-Result "INFO  לוגים: $label נגמר בשורה חלקית, והיא לא נבדקה: '$($tail.Substring(0, [Math]::Min(160, $tail.Length)))'"
+        }
+        $whole
+    }) -join "`n"
+    $dexoptPath = Join-Path $logs 'dexopt.log'
+    $dexoptLog = & $readLog $dexoptPath
+    # בלי dexopt.log אין מול מה לספור הפעלות, ולכן ההשוואות למטה לא נעשות.
+    $haveDexoptLog = [bool]$dexoptLog.Trim()
+    if (-not $haveDexoptLog) { Add-Result "INFO  dexopt.log לא נמצא או ריק ($dexoptPath). לכן הנתיבים שגשר העביר ל-dex2oat ול-profman, ומספר ההפעלות של profman, לא נבדקו" }
     # שורות הפקודה ב-dexopt.log מתחילות ב-"$ ". ארגומנט עם רווח מופיע במירכאות.
     $commands = @($dexoptLog -split "`r?`n" | Where-Object { $_.StartsWith('$ ') })
     $argument = {
@@ -328,13 +359,15 @@ namespace Hameitarim {
         $vdex = @($codeDirs | ForEach-Object { Join-Path $_.FullName 'oat\x86_64\base.vdex' } |
             Where-Object { (Test-Path -LiteralPath $_) -and (Get-Item -LiteralPath $_).Length -gt 0 })
         $escaped = [regex]::Escape($package)
-        # ‏Dexopt.java: קוד -3 הוא ביטול של עבודה ברקע: כשהמכשיר מפסיק להיות פנוי (למשל אפליקציה
-        # בחזית, או התקנה או הסרה של אפליקציה), כשעבודה חדשה יותר מחליפה אותה, או כשאין מספיק
-        # זיכרון פנוי. הכלי עצמו לא נכשל, והקלט נשמר לניסיון נוסף. לכן ביטול נרשם, ולא נחשב כשל.
+        # ‏Dexopt.java: קוד -3 הוא ביטול של עבודה ברקע (reason bg-dexopt): כשהמכשיר מפסיק להיות
+        # פנוי (למשל אפליקציה בחזית, או התקנה, עדכון או הסרה של אפליקציה), או כשאין מספיק זיכרון
+        # פנוי. הכלי עצמו לא נכשל, והקלט נשמר לניסיון נוסף. לכן ביטול נרשם, ולא נחשב כשל. בהתקנה
+        # אין ביטול, וקוד -3 שם הוא קוד היציאה של הכלי, כלומר כשל. מיזוג של profman רץ רק ברקע.
         $cancelReason = 'קוד -3: עבודה ברקע בוטלה, כי המכשיר הפסיק להיות פנוי, למשל בגלל אפליקציה בחזית או התקנה, או כי לא היה מספיק זיכרון פנוי'
         $dex2oatLines = @([regex]::Matches($serverLog, "dexopt: $($escaped): dex2oat failed[^\r\n]*") | ForEach-Object { $_.Value })
-        $dex2oatCancelled = @($dex2oatLines | Where-Object { $_ -match 'dex2oat failed \(exit code -3,' })
-        $dex2oatFailed = @($dex2oatLines | Where-Object { $_ -notmatch 'dex2oat failed \(exit code -3,' })
+        $backgroundCancel = 'dex2oat failed \(exit code -3, [^,]+, reason bg-dexopt;'
+        $dex2oatCancelled = @($dex2oatLines | Where-Object { $_ -match $backgroundCancel })
+        $dex2oatFailed = @($dex2oatLines | Where-Object { $_ -notmatch $backgroundCancel })
         $merged = @([regex]::Matches($serverLog, "dexopt: $($escaped): profman merged[^\r\n]*") | ForEach-Object { $_.Value })
         # ‏Dexopt.java רושם את קוד היציאה של profman כשהוא לא אחד מהקודים הרגילים (1, ‏2, ‏7).
         $profmanCancelled = @($merged | Where-Object { $_ -match ': exit code -3$' })
@@ -344,12 +377,17 @@ namespace Hameitarim {
         $profmanAll = @($commands | Where-Object { $_ -match 'profman(\.exe)?"? ' -and "$(& $argument $_ 'apk')" -match "/data/app/$escaped-" })
         # ל-profman יש שתי פקודות: מיזוג ברקע (--force-merge-and-analyze), שהתוצאה שלו נרשמת כ-"profman
         # merged", וייבוא של פרופיל ענן (base.dm) בהתקנה (--copy-and-update-profile-key), שהתוצאה שלו
-        # נרשמת כ-"cloud profile". ב-1.0.0 הייבוא מעביר ל-profman את ה-APK בנתיב הארוך.
+        # נרשמת כ-"cloud profile". ב-1.0.0 הייבוא מעביר ל-profman את base.dm ואת ה-APK בנתיב הארוך,
+        # ואת פרופיל הייחוס תחת ANDROID_DATA.
         $profmanCommands = @($profmanAll | Where-Object { $_ -match ' --force-merge-and-analyze( |$)' })
         $importCommands = @($profmanAll | Where-Object { $_ -match ' --copy-and-update-profile-key( |$)' })
         $imports = @([regex]::Matches($serverLog, "dexopt: $($escaped): cloud profile [^\r\n]*") | ForEach-Object { $_.Value })
-        $importFailed = @($imports | Where-Object { $_ -notmatch ': cloud profile accepted ' })
+        $importAccepted = @($imports | Where-Object { $_ -match ': cloud profile accepted ' })
+        $importRejected = @($imports | Where-Object { $_ -match ': cloud profile rejected \(profman \d+\)' })
+        $importBroken = @($imports | Where-Object { $_ -match ': cloud profile (not committed: |rejected \(profman -\d+\))' })
+        $importOther = @($imports | Where-Object { $_ -notin $importAccepted -and $_ -notin $importRejected -and $_ -notin $importBroken })
         $importApks = @($importCommands | ForEach-Object { & $argument $_ 'apk' } | Select-Object -Unique)
+        $importProfiles = @($importCommands | ForEach-Object { & $argument $_ 'profile-file' } | Where-Object { $_ } | Select-Object -Unique)
         $dexFiles = @($dex2oatCommands | ForEach-Object { & $argument $_ 'dex-file' } | Select-Object -Unique)
         $filters = @($dex2oatCommands | ForEach-Object { & $argument $_ 'compiler-filter' } | Where-Object { $_ } | Select-Object -Unique)
         $profiles = @($profmanCommands | ForEach-Object { & $argument $_ 'profile-file' } | Where-Object { $_ } | Select-Object -Unique)
@@ -369,6 +407,7 @@ namespace Hameitarim {
             profman_import_invocations = $importCommands.Count
             profman_imports = @($imports)
             profman_import_apks = @($importApks)
+            profman_import_profile_files = @($importProfiles)
         }
         $appResults += $entry
         if ($vdex -and -not $dex2oatFailed) {
@@ -410,24 +449,48 @@ namespace Hameitarim {
         # כל הפעלה של מיזוג ב-dexopt.log אמורה לרשום שורת "profman merged" ב-system_server.log.
         # תוצאה שלא נשמרה לא נבדקה.
         $unchecked = $profmanCommands.Count - $merged.Count
-        if ($merged -and $unchecked -gt 0) {
+        if ($haveDexoptLog -and $merged -and $unchecked -gt 0) {
             $what = if ($unchecked -eq 1) { 'ולאחת מהן לא נמצאה תוצאה בלוגים שנשמרו. מה שקרה בה לא נבדק' } else { "ול-$unchecked מהן לא נמצאה תוצאה בלוגים שנשמרו. מה שקרה בהן לא נבדק" }
             Add-Result "INFO  profman: ב-dexopt.log יש $($profmanCommands.Count) הפעלות מיזוג שלו על $package, $what"
-        } elseif ($unchecked -lt 0) {
+        } elseif ($haveDexoptLog -and $unchecked -lt 0) {
             $found = if ($merged.Count -eq 1) { 'נמצאה תוצאה אחת של מיזוג' } else { "נמצאו $($merged.Count) תוצאות של מיזוג" }
             $logged = switch ($profmanCommands.Count) { 0 { 'אין הפעלות מיזוג שלו' } 1 { 'יש רק הפעלת מיזוג אחת שלו' } default { "יש רק $_ הפעלות מיזוג שלו" } }
             Add-Result "INFO  profman: על $package $found, אבל ב-dexopt.log $logged. ייתכן שתוצאות נספרו פעמיים, או ששורה לא נכתבה ל-dexopt.log, ולכן המספר לא אמין"
         }
         # ייבוא של פרופיל ענן רץ רק כשיש ל-APK קובץ base.dm, ולאף אפליקציה ב-apps.json אין כזה.
-        # כשהייבוא נדחה, האפליקציה מותקנת בלי הפרופיל, במסנן verify.
-        $importText = if ($importApks) { "גשר העביר לו את ה-APK כ-$(& $describe $importApks)" } else { 'הארגומנטים שלו לא נמצאו ב-dexopt.log' }
-        if ($importFailed) {
+        # ‏Dexopt.java: כשהפרופיל ב-base.dm חסר, ריק, פגום או לא תואם ל-APK, ‏profman דוחה אותו,
+        # וגשר ממשיך בלי הפרופיל. זו התנהגות נכונה, אבל אצל משתמש בשם עברי דחייה יכולה לנבוע גם
+        # מהנתיב הארוך שגשר מעביר ל-profman בייבוא. הבדיקה לא מבחינה בין השניים, ולכן דחייה נרשמת
+        # כמידע, ומשווים אותה למשתמש הביקורת. ייבוא שלא נשמר (not committed), או ש-profman בו לא
+        # רץ עד הסוף (קוד שלילי: התהליך לא נוצר, חרג מהזמן או קרס), הוא כשל.
+        $importText = if ($importCommands) {
+            $metadataDesc = if ($importProfiles) { & $describe $importProfiles } else { 'לא נמצא' }
+            "גשר העביר לו את base.dm כ-$metadataDesc, ואת ה-APK כ-$(& $describe $importApks)"
+        } else { 'הארגומנטים שלו לא נמצאו ב-dexopt.log' }
+        $importTimes = { param([object[]] $Lines) if ($Lines.Count -gt 1) { " $($Lines.Count) פעמים" } else { '' } }
+        if ($importBroken) {
             $productFailed = $true
-            Add-Result "FAIL  profman: ייבוא פרופיל הענן של $package לא הצליח, והאפליקציה הותקנה בלעדיו ($($importFailed[0])). $importText"
-        } elseif ($imports) {
-            Add-Result "PASS  profman: ייבא את פרופיל הענן של $package ($($imports[0])). $importText"
-        } elseif ($importCommands) {
+            Add-Result "FAIL  profman: הייבוא של פרופיל הענן של $package נכשל$(& $importTimes $importBroken) ($($importBroken[0])). $importText"
+        } elseif ($importAccepted) {
+            Add-Result "PASS  profman: ייבא את פרופיל הענן של $package$(& $importTimes $importAccepted) ($($importAccepted[0])). $importText"
+        }
+        if ($importRejected) {
+            Add-Result "INFO  profman: ייבוא פרופיל הענן של $package נדחה$(& $importTimes $importRejected) ($($importRejected[0])), וגשר המשיך בלי הפרופיל. דחייה יכולה להיות נכונה, כשהפרופיל לא תואם ל-APK, אבל אצל משתמש בשם עברי היא יכולה לנבוע גם מהנתיב הארוך. הבדיקה לא מבחינה בין השניים, ולכן צריך להשוות למשתמש הביקורת. $importText"
+        }
+        if ($importOther) {
+            Add-Result "INFO  profman: תוצאה לא מוכרת של ייבוא פרופיל הענן של $package$(& $importTimes $importOther), ולכן היא לא נבדקה ($($importOther[0]))"
+        }
+        if (-not $imports -and $importCommands) {
             Add-Result "INFO  profman: ייבוא פרופיל הענן של $package הופעל, והתוצאה שלו לא נמצאה בלוגים שנשמרו, ולכן הוא לא נבדק. $importText"
+        }
+        $importUnchecked = $importCommands.Count - $imports.Count
+        if ($haveDexoptLog -and $imports -and $importUnchecked -gt 0) {
+            $what = if ($importUnchecked -eq 1) { 'ולאחת מהן לא נמצאה תוצאה בלוגים שנשמרו. מה שקרה בה לא נבדק' } else { "ול-$importUnchecked מהן לא נמצאה תוצאה בלוגים שנשמרו. מה שקרה בהן לא נבדק" }
+            Add-Result "INFO  profman: ב-dexopt.log יש $($importCommands.Count) הפעלות ייבוא של פרופיל ענן על $package, $what"
+        } elseif ($haveDexoptLog -and $importUnchecked -lt 0) {
+            $logged = switch ($importCommands.Count) { 0 { 'אין הפעלות ייבוא' } 1 { 'יש רק הפעלת ייבוא אחת' } default { "יש רק $_ הפעלות ייבוא" } }
+            $found = if ($imports.Count -eq 1) { 'נמצאה תוצאה אחת של ייבוא פרופיל ענן' } else { "נמצאו $($imports.Count) תוצאות של ייבוא פרופיל ענן" }
+            Add-Result "INFO  profman: על $package $found, אבל ב-dexopt.log $logged. ייתכן שתוצאות נספרו פעמיים, או ששורה לא נכתבה ל-dexopt.log, ולכן המספר לא אמין"
         }
     }
     $script:Report.apps = $appResults
