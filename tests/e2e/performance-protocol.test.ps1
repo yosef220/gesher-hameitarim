@@ -10,7 +10,8 @@ $source = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'too
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors -join "`n") }
-foreach ($name in @('InvokePerfFileIo', 'ReadPerfJson', 'WritePerfJson', 'MeasurementPhase', 'RegisterPerfParticipants')) {
+foreach ($name in @('InvokePerfFileIo', 'ReadPerfJson', 'InitializePerfMailbox', 'PublishPerfMailbox', 'WritePerfJson',
+                    'MeasurementPhase', 'RegisterPerfParticipants')) {
   $functions = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) |
     Where-Object Name -eq $name)
   if ($functions.Count -ne 1) { throw "Missing actual adapter function: $name" }

@@ -213,15 +213,22 @@ Each live mailbox (`phase.json`, `ack.json`, `participants.json`, and
 `participants-ack.json`) has one writer. Publish a complete temporary file and
 replace the mailbox; never update the visible JSON in place. Windows readers
 must share deletion/rename access while retaining their opened snapshot. The
-provided Python `protocol_io` helper and PowerShell adapter use native
-replacement for existing mailboxes, with no delete-then-move interval. They
+provided Python `protocol_io` helper and PowerShell adapter publish each
+message with a single rename over the mailbox (on Windows, `FileRenameInfoEx`
+with POSIX semantics), so a concurrent reader opens either the old or the new
+message. They do not use `ReplaceFileW` (`[IO.File]::Replace`): it detaches the
+old file from the name before it moves the new one in, and a reader that opens
+the mailbox in between gets `ERROR_FILE_NOT_FOUND`. A volume without POSIX
+rename semantics (for example FAT or exFAT) falls back to an ordinary replacing
+rename, which fails with error 5 while a reader still holds the old message. They
 retry only native Windows access/sharing errors 5 and 32, at most five I/O
 attempts with four delays of up to 10 ms, inside the caller's original deadline.
 Persistent denial remains a failure; generic permission errors, malformed JSON,
 identity/phase/sequence mismatches and ownership failures are not recovered as
 successful transport. The message names and payload contracts are unchanged.
-Custom workload implementations must provide compatible file sharing, or fail
-closed if their transport cannot complete within the existing attempt deadline.
+Custom workload implementations must provide compatible file sharing and
+publish with a single rename, or fail closed if their transport cannot
+complete within the existing attempt deadline.
 
 Run portable contracts with:
 

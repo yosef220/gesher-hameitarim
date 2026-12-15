@@ -208,6 +208,37 @@ class WindowsProtocolTests(unittest.TestCase):
                 finally:
                     kernel.CloseHandle(handle)
 
+    def test_volume_without_posix_rename_falls_back_to_one_ordinary_rename(self):
+        # מערכת קבצים בלי שינוי שם בסמנטיקת POSIX (FAT, ‏exFAT) עונה ל-FileRenameInfoEx בשגיאה
+        # 87. כאן רק התשובה הזאת מזויפת; שינוי השם הרגיל שאחריה הוא הקריאה האמיתית ל-Windows.
+        original = protocol._rename
+        results = []
+        def rename(c, kernel, handle, target, information, flags):
+            if information == protocol.FILE_RENAME_INFO_EX:
+                results.append((information, 87))
+                return 87
+            code = original(c, kernel, handle, target, information, flags)
+            results.append((information, code))
+            return code
+        with patch.object(protocol, "_rename", side_effect=rename), \
+                patch.object(protocol.time, "sleep", side_effect=AssertionError("unexpected retry")):
+            protocol.write_json(self.path, {"phase": "stop"}, deadline=time.monotonic() + 10)
+        self.assertEqual(results, [(22, 87), (3, 0)])
+        self.assertEqual(protocol.read_json(self.path, deadline=time.monotonic() + 10)["phase"], "stop")
+        self.assertFalse(self.path.with_name("phase.json.tmp").exists())
+        # בגיבוי, קורא שמחזיק את ההודעה הישנה חוסם את ההחלפה (5), ו-_retry מנסה שוב אחרי שהוא סוגר.
+        results.clear()
+        held = protocol._open_snapshot(self.path)
+        try:
+            with patch.object(protocol, "_rename", side_effect=rename), \
+                    patch.object(protocol.time, "sleep", side_effect=lambda _: held.close()) as sleep:
+                protocol.write_json(self.path, {"phase": "next"}, deadline=time.monotonic() + 10)
+            self.assertEqual(results, [(22, 87), (3, 5), (22, 87), (3, 0)])
+            sleep.assert_called_once()
+            self.assertEqual(protocol.read_json(self.path, deadline=time.monotonic() + 10)["phase"], "next")
+        finally:
+            held.close()
+
 
 # קורא בתהליך נפרד. הוא קורא את תיבת הדואר בלי הפסקה, דרך read_json של הפרוטוקול כמו
 # הצד הקורא ב-benchmark וב-fixture, וסופר כל קריאה שנכשלה. FileNotFoundError נספר לחוד:
