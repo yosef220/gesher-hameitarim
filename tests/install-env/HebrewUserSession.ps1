@@ -238,8 +238,8 @@ namespace Hameitarim {
     $script:Report.runtime_paths = $runtimePaths
     if ($installed) {
         $route = "נתיב ASCII ($($runtimePaths.android_data))"
-        if (Test-NonAscii $runtimePaths.android_data) { $route = "הנתיב בעברית ($($runtimePaths.android_data))" }
-        Add-Result "PASS  ההתקנה: גשר הותקן ב-$app. הריצה מקבלת את הפרופיל כ$route"
+        if (Test-NonAscii $runtimePaths.android_data) { $route = "נתיב בעברית ($($runtimePaths.android_data))" }
+        Add-Result "PASS  ההתקנה: גשר הותקן ב-$app. הריצה מקבלת את תיקיית הנתונים (ANDROID_DATA) כ$route"
     } else {
         Add-Result "FAIL  ההתקנה: אין $app\gesher-app.cmd אחרי המתקין"
     }
@@ -384,7 +384,7 @@ namespace Hameitarim {
                     ForEach-Object { Join-Path $_.FullName 'oat\x86_64\base.vdex' } | Where-Object { Test-Path -LiteralPath $_ })
                 $script:Report.ascii_temp_retry = [ordered]@{ temp = $asciiTemp; exit = $retryExit; vdex = @($retryVdex) }
                 if ($retryExit -eq 0 -and $retryVdex) {
-                    Add-Result "INFO  ניסיון עם TEMP ו-TMP ב-$($asciiTemp): המכשיר עלה, $($appList[0]) הותקן, dex2oat רץ עליו וכתב base.vdex תחת הנתיב בעברית ($($retryVdex[0])), והוא נפתח. כלומר הנתיב הזמני הוא מה שעצר את המכשיר. שאר הבדיקות לא נוסו כך"
+                    Add-Result "INFO  ניסיון עם TEMP ו-TMP ב-$($asciiTemp): המכשיר עלה, $($appList[0]) הותקן, dex2oat רץ עליו וכתב base.vdex תחת הנתיב בעברית ($($retryVdex[0])), והפעלה שלו בלי חלון (‏--headless) הסתיימה בקוד 0. כלומר הנתיב הזמני הוא מה שעצר את המכשיר. שאר הבדיקות לא נוסו כך"
                 } else {
                     $tail = (($retryOut -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
                     Add-Result "INFO  ניסיון עם TEMP ו-TMP ב-$($asciiTemp): נכשל גם כך (קוד $retryExit): $tail"
