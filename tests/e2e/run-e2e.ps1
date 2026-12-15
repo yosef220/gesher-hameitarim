@@ -242,9 +242,9 @@ foreach ($a in $manifestData.apps) {
 }
 
 # --- The .apk association and the Start menu shortcut, for the first app that passed.
-# גשר המיתרים: קיצור נקרא דרך Shell.Application, כמו בסייר הקבצים. ‏WScript.Shell מחזיר קיצור ריק
-# כשבנתיב שלו יש תווים שאינם בדף הקוד של המערכת, למשל משתמש Windows בשם עברי
-# (tests/install-env, ריצה 45898222625).
+# גשר המיתרים: קיצור נקרא דרך Shell.Application, כמו בסייר הקבצים. ‏WScript.Shell החזיר את
+# הארגומנטים של קיצור ריקים כשבנתיב שלו הייתה עברית ודף הקוד של המערכת היה 1252, אצל משתמש
+# Windows בשם עברי (tests/install-env, ריצה 45898222625).
 function Read-Shortcut([string] $Path) {
   $folder = (New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($Path))
   $link = $folder.ParseName([IO.Path]::GetFileName($Path)).GetLink
