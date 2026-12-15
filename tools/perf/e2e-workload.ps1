@@ -63,19 +63,76 @@ function ReadPerfJson([string] $Path, [Diagnostics.Stopwatch] $Clock) {
   return $value
 }
 
+# [IO.File]::Replace הוא ReplaceFileW, שלא מחליף את השם בפעולה אחת: הוא מוציא את הקובץ הישן
+# מהשם ורק אחר כך מעביר את החדש אליו, וקורא שפותח את התיבה בין שני השלבים מקבל
+# ERROR_FILE_NOT_FOUND (docs/he/11-flaky-tests.md). כאן יש שינוי שם אחד עם סמנטיקת POSIX, כמו
+# ב-protocol_io.py: קורא רואה את ההודעה הישנה או את החדשה, וקורא שמחזיק את הישנה עם
+# FileShare.Delete ממשיך לקרוא אותה. שגיאות 5 ו-32 נזרקות כמו מ-.NET, כדי ש-InvokePerfFileIo
+# ימשיך לסווג אותן כמו קודם. הטיפוס נטען פעם אחת לכל תהליך, בהכנה ולפני המדידה.
+function InitializePerfMailbox {
+  if ('GesherPerfMailbox' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+public static class GesherPerfMailbox {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetFileInformationByHandle(IntPtr handle, int information, byte[] buffer, uint size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+
+  static int Rename(IntPtr handle, string target, int information, uint flags) {
+    byte[] name = System.Text.Encoding.Unicode.GetBytes(target);
+    int offset = IntPtr.Size == 8 ? 20 : 12;
+    byte[] buffer = new byte[Math.Max(offset + name.Length + 2, IntPtr.Size == 8 ? 24 : 16)];
+    BitConverter.GetBytes(flags).CopyTo(buffer, 0);
+    BitConverter.GetBytes((uint)name.Length).CopyTo(buffer, offset - 4);
+    name.CopyTo(buffer, offset);
+    return SetFileInformationByHandle(handle, information, buffer, (uint)buffer.Length) ? 0 : Marshal.GetLastWin32Error();
+  }
+
+  static Exception Failure(int code, string path) {
+    string message = new Win32Exception(code).Message + " : '" + path + "'";
+    if (code == 5) return new UnauthorizedAccessException(message);
+    if (code == 2) return new FileNotFoundException(message, path);
+    return new IOException(message, unchecked((int)0x80070000) | code);
+  }
+
+  public static void Publish(string temporary, string path) {
+    IntPtr handle = CreateFileW(temporary, 0x00110000, 7, IntPtr.Zero, 3, 0x80, IntPtr.Zero);
+    if (handle == new IntPtr(-1)) throw Failure(Marshal.GetLastWin32Error(), temporary);
+    try {
+      string target = Path.GetFullPath(path);
+      int code = Rename(handle, target, 22, 3);
+      if (code == 1 || code == 50 || code == 87) code = Rename(handle, target, 3, 1);
+      if (code != 0) throw Failure(code, path);
+    } finally {
+      CloseHandle(handle);
+    }
+  }
+}
+'@
+}
+
+function PublishPerfMailbox([string] $Temporary, [string] $Path) {
+  if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+    [IO.File]::Move($Temporary, $Path, $true)  # rename(2) מחליף את השם בפעולה אחת.
+    return
+  }
+  InitializePerfMailbox
+  [GesherPerfMailbox]::Publish($Temporary, $Path)
+}
+
 function WritePerfJson([string] $Name, $Value, [Diagnostics.Stopwatch] $Clock) {
   $path = Join-Path $OutDir $Name
   $temporary = "$path.tmp"
   $text = $Value | ConvertTo-Json -Depth 20
   if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 4MB) { throw 'JSON input exceeds the 4 MiB evidence budget' }
   [IO.File]::WriteAllText($temporary, $text, [Text.UTF8Encoding]::new($false))
-  InvokePerfFileIo -Clock $Clock -Operation {
-    if ([IO.File]::Exists($path)) {
-      [IO.File]::Replace($temporary, $path, [NullString]::Value)
-    } else {
-      [IO.File]::Move($temporary, $path)
-    }
-  }
+  InvokePerfFileIo -Clock $Clock -Operation { PublishPerfMailbox $temporary $path }
 }
 
 function MeasurementPhase([string] $Phase, $Participants = @()) {
@@ -187,6 +244,7 @@ try {
   if ($a.display) { $env:GESHER_DISPLAY = [string]$a.display }
   . (Join-Path $root 'tests\windows\graphics\WindowChecks.ps1')
   Add-Type -AssemblyName System.Drawing
+  InitializePerfMailbox
   . (Join-Path $root 'tests\e2e\window-workload.ps1')
   $script:PerfParticipantCapture = { WorkloadParticipants }
   $script:PerfRegisterParticipants = { param($Participants) RegisterPerfParticipants $Participants }

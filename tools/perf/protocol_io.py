@@ -56,9 +56,8 @@ def _kernel():
     kernel.CreateFileW.restype = c.c_void_p
     kernel.CloseHandle.argtypes = [c.c_void_p]
     kernel.CloseHandle.restype = c.c_int
-    kernel.ReplaceFileW.argtypes = [c.c_wchar_p, c.c_wchar_p, c.c_wchar_p,
-                                   c.c_uint32, c.c_void_p, c.c_void_p]
-    kernel.ReplaceFileW.restype = c.c_int
+    kernel.SetFileInformationByHandle.argtypes = [c.c_void_p, c.c_int, c.c_void_p, c.c_uint32]
+    kernel.SetFileInformationByHandle.restype = c.c_int
     return c, kernel
 
 
@@ -105,17 +104,62 @@ def read_json(path: Path, *, deadline: float):
     return value
 
 
+# FILE_INFO_BY_HANDLE_CLASS ודגלי FILE_RENAME_INFO, מ-winbase.h.
+FILE_RENAME_INFO = 3
+FILE_RENAME_INFO_EX = 22
+FILE_RENAME_FLAG_REPLACE_IF_EXISTS = 0x1
+FILE_RENAME_FLAG_POSIX_SEMANTICS = 0x2
+# כך עונה מערכת קבצים שאין בה שינוי שם בסמנטיקת POSIX (למשל FAT ו-exFAT):
+# ERROR_INVALID_FUNCTION, ‏ERROR_NOT_SUPPORTED, ‏ERROR_INVALID_PARAMETER.
+RENAME_EX_UNSUPPORTED = (1, 50, 87)
+
+
+def _rename(c, kernel, handle, target, information, flags):
+    """שינוי שם אחד דרך הידית. מחזיר 0, או את קוד השגיאה של Windows."""
+    name = target.encode("utf-16-le")
+
+    class RenameInfo(c.Structure):  # FILE_RENAME_INFO, עם FileName באורך היעד ו-NUL בסופו.
+        _fields_ = [("flags", c.c_uint32), ("root", c.c_void_p), ("length", c.c_uint32),
+                    ("name", c.c_ubyte * (len(name) + 2))]
+
+    info = RenameInfo(flags, None, len(name))
+    c.memmove(c.addressof(info) + RenameInfo.name.offset, name, len(name))
+    if kernel.SetFileInformationByHandle(handle, information, c.byref(info), c.sizeof(info)):
+        return 0
+    return c.get_last_error()
+
+
 def _publish(temporary, path):
-    if WINDOWS and path.exists():
-        c, kernel = _kernel()
-        # ReplaceFile preserves an open old snapshot when readers share DELETE.
-        # Flags=0 retains ACL/attribute errors; there is no delete-then-move gap.
-        if not kernel.ReplaceFileW(str(path), str(temporary), None, 0, None, None):
-            error = c.WinError(c.get_last_error())
+    if not WINDOWS:
+        temporary.replace(path)  # rename(2) מחליף את השם בפעולה אחת.
+        return
+    # ReplaceFileW לא מחליף את השם בפעולה אחת: הוא מוציא את הקובץ הישן מהשם ורק אחר כך
+    # מעביר את החדש אליו. קורא שפותח את התיבה בין שני השלבים מקבל ERROR_FILE_NOT_FOUND,
+    # וזה מה שהפיל את בדיקות tools/perf ב-Windows (docs/he/11-flaky-tests.md). כאן יש שינוי
+    # שם אחד עם סמנטיקת POSIX: קורא רואה את ההודעה הישנה או את החדשה, וקורא שמחזיק את
+    # הישנה עם FILE_SHARE_DELETE ממשיך לקרוא אותה, כמו קודם. קורא שלא משתף DELETE עדיין
+    # חוסם את ההחלפה, עם שגיאה 5 או 32 והניסיונות התחומים של _retry, כמו קודם.
+    c, kernel = _kernel()
+    # DELETE | SYNCHRONIZE על הקובץ הזמני, בשיתוף מלא ובלי ירושה.
+    handle = kernel.CreateFileW(str(temporary), 0x00110000, 0x7, None, 3, 0x80, None)
+    if handle == c.c_void_p(-1).value:
+        error = c.WinError(c.get_last_error())
+        error.filename, error.filename2 = str(temporary), str(path)
+        raise error
+    try:
+        target = os.path.abspath(path)
+        code = _rename(c, kernel, handle, target, FILE_RENAME_INFO_EX,
+                       FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS)
+        if code in RENAME_EX_UNSUPPORTED:
+            # שינוי שם רגיל: גם הוא מחליף את השם בפעולה אחת, אבל נכשל (5) כל עוד קורא
+            # מחזיק את הקובץ הישן, ואז _retry מנסה שוב בתוך אותם גבולות.
+            code = _rename(c, kernel, handle, target, FILE_RENAME_INFO, FILE_RENAME_FLAG_REPLACE_IF_EXISTS)
+        if code:
+            error = c.WinError(code)
             error.filename, error.filename2 = str(temporary), str(path)
             raise error
-    else:
-        temporary.replace(path)
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def write_json(path: Path, value, *, deadline: float):

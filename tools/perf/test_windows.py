@@ -12,6 +12,7 @@ import unittest
 
 import benchmark
 from contract import read_json, write_json
+from failure_diagnostics import runner_failure_diagnostics
 from windows import WindowsJob, U32, U64
 
 HERE = Path(__file__).resolve().parent
@@ -165,9 +166,14 @@ class WindowsOwnershipTests(unittest.TestCase):
                                 'collect_resources': False, 'required_metrics': ['workload_ms']}}
         plan_path = self.root / 'plan.json'; output = self.root / 'output'
         write_json(plan_path, plan)
-        self.assertEqual(benchmark.run(plan_path, output), 2)  # Success, insufficient sample count.
+        # בשני כשלים ב-CI (1 != 2) הלוג לא הראה למה הניסיון נכשל. כשל מדפיס עכשיו את
+        # הראיות של הניסיונות, כמו ב-test_contracts.py. ההשוואות עצמן לא השתנו.
+        code = benchmark.run(plan_path, output)
+        self.assertEqual(code, 2, runner_failure_diagnostics(output) if code != 2 else None)  # Success, insufficient sample count.
         rows = read_json(output / 'runs.json')['attempts']
-        self.assertEqual([row['status'] for row in rows], ['passed', 'passed'])
+        statuses = [row['status'] for row in rows]
+        self.assertEqual(statuses, ['passed', 'passed'],
+                         runner_failure_diagnostics(output) if statuses != ['passed', 'passed'] else None)
         for row in rows:
             folder = output / row['directory']
             raw = read_json(folder / 'attempt.json')
