@@ -15,7 +15,7 @@ param(
 #   - issues #306 ו-#456: התקנה של APK מכונן FAT32 או exFAT נכשלה ב-"close failed: EINVAL",
 #     כי Windows לא מחזיר שם את FileIdInfo. התיקון הוא #313. כאן: גשר מותקן כרגיל, ומתקינים
 #     ממנו אפליקציה שהקובץ שלה יושב על כונן exFAT, ועוד אחת מכונן FAT32. כל אחת מותקנת,
-#     מקומפלת ב-dex2oat ונפתחת עד שה-Activity מוכנה (‏--headless).
+#     dex2oat רץ עליה וכותב base.vdex, והיא נפתחת עד שה-Activity מוכנה (‏--headless).
 #   - issue #417: גרסה ניידת על דיסק-און-קי. כאן: הבדיקה הקיימת של הגרסה הניידת
 #     (tests/windows/shell/PortableRuntimeChecks.ps1) רצה כשכל תיקיית העבודה שלה, כולל
 #     App ו-Data, על כונן exFAT.
@@ -111,8 +111,8 @@ foreach ($case in @(@($exfat, 'exFAT', $ExfatApp), @($fat32, 'FAT32', $Fat32App)
     }
     $vdex = @(Get-ChildItem -LiteralPath (Join-Path $profileRoot 'data\app') -Directory -Filter "$package-*" -ErrorAction SilentlyContinue |
         ForEach-Object { Join-Path $_.FullName 'oat\x86_64\base.vdex' } | Where-Object { Test-Path -LiteralPath $_ })
-    if (-not $vdex) { Fail "התקנה מ-$($fileSystem): $package הותקן, אבל dex2oat לא קומפל אותו (אין base.vdex)"; continue }
-    Write-Line "PASS  התקנה מ-$($fileSystem): $package הותקן מ-$apk וקומפל"
+    if (-not $vdex) { Fail "התקנה מ-$($fileSystem): $package הותקן, אבל dex2oat לא כתב לו base.vdex"; continue }
+    Write-Line "PASS  התקנה מ-$($fileSystem): $package הותקן מ-$apk, ו-dex2oat כתב לו base.vdex"
     # פתיחה מהקובץ שעל הכונן, כמו לחיצה כפולה על APK בדיסק-און-קי: הקובץ נקרא שוב, והאפליקציה
     # נפתחת בלי חלון עד שה-Activity מוכנה, ואז נסגרת.
     $result = Invoke-GesherApp @($apk, '--headless') (Join-Path $OutDir "$fileSystem-launch.log")

@@ -21,12 +21,12 @@ param(
 #      בתפריט התחל. כל קיצור ב-"Gesher Apps" נקרא בנוסף דרך Shell.Application, לצד הקריאה של ה-e2e.
 #   3. מתקין אפליקציה נוספת מקובץ בשם עברי בתיקיית ההורדות (Downloads\אפליקציה מהאינטרנט.apk),
 #      כמו משתמש שמוריד APK מהדפדפן.
-#   4. בודק את מה ש-#355 שבר: ש-dex2oat קומפל כל אפליקציה (base.vdex בתיקיית הקוד שלה, תחת
-#      הפרופיל), ושאין בלוגים "dex2oat failed". רושם מה הריצה קיבלה בפועל: נתיב ASCII דרך השם
-#      הקצר, או הנתיב בעברית. ‏profman רץ רק כשהמכשיר פנוי ויש פרופיל חדש, ולכן הוא נרשם אם רץ,
-#      ולא נדרש.
-#   5. כשהמכשיר לא עלה ו-tmpfile() נכשל: ניסיון נוסף עם TEMP ו-TMP בנתיב ASCII, כדי לדעת אם זו
-#      הסיבה היחידה. התוצאה נרשמת לאבחון, ולא מבטלת את הכשל.
+#   4. בודק את מה ש-#355 שבר: ש-dex2oat רץ על כל אפליקציה וכתב base.vdex בתיקיית הקוד שלה, תחת
+#      הפרופיל, ושאין בלוגים "dex2oat failed". רושם את הנתיבים ש-dex2oat ו-profman קיבלו בפועל,
+#      מ-dexopt.log: נתיב ASCII דרך השם הקצר, או הנתיב בעברית. ‏profman רץ רק כשהמכשיר פנוי ויש
+#      פרופיל חדש. כשהוא רץ, התוצאה שלו נבדקת. כשהוא לא נמצא בלוגים, זה נרשם, ולא נדרש.
+#   5. כשהמכשיר לא עלה ו-tmpfile() נכשל: ניסיון נוסף עם TEMP ו-TMP בנתיב ASCII, כדי לדעת אם זה
+#      מה שעוצר את המכשיר. התוצאה נרשמת לאבחון, ולא מבטלת את הכשל.
 #
 # הכל נכתב ל-session.log ול-report.json בתיקיית התוצאות. קוד יציאה: 0 הצליח, 1 כשל של גשר,
 # 2 כשל של הסביבה או של הבדיקה עצמה.
@@ -69,11 +69,25 @@ try {
     $fso = New-Object -ComObject Scripting.FileSystemObject
     $profileShort = $fso.GetFolder($userProfile).ShortPath
     $hasShortName = $profileShort -cne $userProfile
-    $groups = (& whoami /groups /fo csv 2>$null | Out-String)
+    $groupLines = @(& whoami /groups /fo csv 2>$null | Where-Object { "$_".Trim() })
+    $groups = $groupLines -join "`n"
+    # האסימון: רמת השלמות (Medium באסימון המסונן של UAC, ‏High באסימון מלא) והמאפיינים של
+    # Administrators בו. לפי ה-SID ולפי המיקום של העמודות, שלא תלויים בשפה של Windows.
+    $groupRows = @($groupLines | ConvertFrom-Csv)
+    $columns = if ($groupRows) { @($groupRows[0].PSObject.Properties.Name) } else { @() }
+    $labelRow = $groupRows | Where-Object { $columns.Count -ge 3 -and "$($_.($columns[2]))" -match '^S-1-16-' } | Select-Object -First 1
+    $adminRow = $groupRows | Where-Object { $columns.Count -ge 3 -and "$($_.($columns[2]))" -eq 'S-1-5-32-544' } | Select-Object -First 1
+    $labelSid = if ($labelRow) { "$($labelRow.($columns[2]))" } else { '' }
+    $integrity = switch ($labelSid) {
+        'S-1-16-4096' { 'Low' } 'S-1-16-8192' { 'Medium' } 'S-1-16-8448' { 'Medium Plus' }
+        'S-1-16-12288' { 'High' } 'S-1-16-16384' { 'System' } default { "לא ידוע ($labelSid)" }
+    }
     $environment = [ordered]@{
         user = $userName
         sid = $identity.User.Value
         administrators_member = [bool]($groups -match 'S-1-5-32-544')
+        administrators_attributes = if ($adminRow -and $columns.Count -ge 4) { "$($adminRow.($columns[3]))" } else { $null }
+        integrity_level = $integrity
         user_profile = $userProfile
         user_profile_short = $profileShort
         has_short_name = $hasShortName
@@ -121,6 +135,8 @@ try {
     }
     $shortText = if ($hasShortName) { "יש לה שם קצר ($profileShort)" } else { 'אין לה שם קצר' }
     Add-Result "PASS  סביבת הבדיקה: המשתמש '$userName', תיקיית המשתמש $userProfile ($shortText), דף הקוד של המערכת $($environment.ansi_code_page)"
+    $adminText = if ($adminRow) { "חבר ב-Administrators ($($environment.administrators_attributes))" } else { 'לא חבר ב-Administrators' }
+    Add-Result "INFO  האסימון של הסשן: רמת שלמות $integrity, ‏$adminText"
     Save-Report
 
     # --- 1א. אבחון: tmpfile() של ה-CRT של Windows (ucrtbase.dll, שגשר בנוי עליו) בתיקייה הזמנית
@@ -254,35 +270,85 @@ namespace Hameitarim {
         }
     }
 
-    # --- 5. מה ש-#355 שבר: הקומפילציה של dex2oat תחת פרופיל בנתיב של המשתמש, לכל אפליקציה.
+    # --- 5. מה ש-#355 שבר: dex2oat ו-profman תחת פרופיל בנתיב של המשתמש, לכל אפליקציה.
+    # המכשיר כותב את system_server.log מההתחלה בכל עלייה, וההתקנה מההורדות (שלב 4) העלתה אותו
+    # מחדש. לכן נקראים גם העותקים שה-e2e שמר בסוף שלו, וגם הלוג הנוכחי. ‏dexopt.log נשמר בין
+    # עליות, ויש בו כל הפעלה של dex2oat ושל profman, עם הארגומנטים שהיא קיבלה.
     $logs = Join-Path $profileRoot 'logs'
-    $serverLog = "$(Get-Content -Raw -LiteralPath (Join-Path $logs 'system_server.log') -Encoding utf8 -ErrorAction SilentlyContinue)"
+    $serverLogFiles = @(Get-ChildItem -LiteralPath $e2eOut -Filter 'system_server*.log' -File -ErrorAction SilentlyContinue) +
+        @(Get-Item -LiteralPath (Join-Path $logs 'system_server.log') -ErrorAction SilentlyContinue)
+    $script:Report.server_logs_read = @($serverLogFiles | ForEach-Object { $_.FullName })
+    $serverLog = @($serverLogFiles | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName -Encoding utf8 -ErrorAction SilentlyContinue }) -join "`n"
     $dexoptLog = "$(Get-Content -Raw -LiteralPath (Join-Path $logs 'dexopt.log') -Encoding utf8 -ErrorAction SilentlyContinue)"
+    # שורות הפקודה ב-dexopt.log מתחילות ב-"$ ". ארגומנט עם רווח מופיע במירכאות.
+    $commands = @($dexoptLog -split "`r?`n" | Where-Object { $_.StartsWith('$ ') })
+    $argument = {
+        param([string] $Line, [string] $Name)
+        $m = [regex]::Match($Line, "`"--$Name=([^`"]+)`"|--$Name=(\S+)")
+        if (-not $m.Success) { return $null }
+        if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+    }
+    $pathKind = { param([string] $Path) if (Test-NonAscii $Path) { 'בעברית' } else { 'ASCII' } }
+    # הנתיב הראשון, ואם הוא היה ASCII או בעברית בכל ההפעלות.
+    $describe = {
+        param([string[]] $Paths)
+        $kinds = @($Paths | ForEach-Object { & $pathKind $_ } | Select-Object -Unique)
+        $kindText = if ($kinds.Count -gt 1) { 'בחלק מההפעלות ASCII ובחלק בעברית' } else { "נתיב $($kinds[0])" }
+        "$($Paths[0]) ($kindText)"
+    }
     $appRoot = Join-Path $profileRoot 'data\app'
     $appResults = @()
     foreach ($package in @($appList) + @($downloadsPackage | Where-Object { $_ })) {
         $codeDirs = @(Get-ChildItem -LiteralPath $appRoot -Directory -Filter "$package-*" -ErrorAction SilentlyContinue)
         $vdex = @($codeDirs | ForEach-Object { Join-Path $_.FullName 'oat\x86_64\base.vdex' } |
             Where-Object { (Test-Path -LiteralPath $_) -and (Get-Item -LiteralPath $_).Length -gt 0 })
-        $failedLine = [regex]::Match($serverLog, "dexopt: $([regex]::Escape($package)): dex2oat failed[^\r\n]*")
-        $profman = [regex]::Match($serverLog, "dexopt: $([regex]::Escape($package)): profman merged[^\r\n]*")
+        $escaped = [regex]::Escape($package)
+        $failedLine = [regex]::Match($serverLog, "dexopt: $($escaped): dex2oat failed[^\r\n]*")
+        $merged = @([regex]::Matches($serverLog, "dexopt: $($escaped): profman merged[^\r\n]*") | ForEach-Object { $_.Value })
+        # ‏Dexopt.java רושם את קוד היציאה של profman כשהוא לא אחד מהקודים הרגילים (1, ‏2, ‏7).
+        $profmanFailed = @($merged | Where-Object { $_ -match ': exit code -?\d+$' })
+        $dex2oatCommands = @($commands | Where-Object { $_ -match 'dex2oat(\.exe)?"? ' -and "$(& $argument $_ 'dex-file')" -match "/data/app/$escaped-" })
+        $profmanCommands = @($commands | Where-Object { $_ -match 'profman(\.exe)?"? ' -and "$(& $argument $_ 'apk')" -match "/data/app/$escaped-" })
+        $dexFiles = @($dex2oatCommands | ForEach-Object { & $argument $_ 'dex-file' } | Select-Object -Unique)
+        $filters = @($dex2oatCommands | ForEach-Object { & $argument $_ 'compiler-filter' } | Where-Object { $_ } | Select-Object -Unique)
+        $profiles = @($profmanCommands | ForEach-Object { & $argument $_ 'profile-file' } | Where-Object { $_ } | Select-Object -Unique)
+        $profmanApks = @($profmanCommands | ForEach-Object { & $argument $_ 'apk' } | Select-Object -Unique)
         $entry = [ordered]@{
             package = $package
             code_dirs = @($codeDirs | ForEach-Object { $_.FullName })
             vdex = @($vdex)
             dex2oat_failed = if ($failedLine.Success) { $failedLine.Value } else { $null }
-            profman = if ($profman.Success) { $profman.Value } else { $null }
+            dex2oat_dex_files = @($dexFiles)
+            dex2oat_filters = @($filters)
+            profman = @($merged)
+            profman_profile_files = @($profiles)
+            profman_apks = @($profmanApks)
         }
         $appResults += $entry
         if ($vdex -and -not $failedLine.Success) {
-            Add-Result "PASS  dex2oat: $package קומפל ($($vdex[0]))"
+            $received = if ($dexFiles) { "קיבל את ה-APK כ-$(& $describe $dexFiles), במסננים $($filters -join ', ')" } else { 'הארגומנטים שלו לא נמצאו ב-dexopt.log' }
+            Add-Result "PASS  dex2oat: רץ על $package וכתב base.vdex ($($vdex[0])). $received"
         } else {
             $productFailed = $true
             $why = if ($failedLine.Success) { $failedLine.Value } elseif (-not $codeDirs) { "אין תיקיית קוד תחת $appRoot" } else { 'אין base.vdex בתיקיית הקוד' }
-            Add-Result "FAIL  dex2oat: $package לא קומפל: $why"
+            Add-Result "FAIL  dex2oat על $($package): $why"
         }
-        if ($profman.Success) { Add-Result "PASS  profman: $($profman.Value)" }
-        else { Add-Result "INFO  profman: לא רץ על $package בבדיקה הזאת (הוא רץ רק כשהמכשיר פנוי ויש פרופיל חדש), ולכן לא נבדק" }
+        # השם הקצר מחליף רק חלק מהנתיבים, ולכן נרשמים גם הפרופיל וגם ה-APK.
+        $profmanText = if ($profmanCommands) {
+            $profileDesc = if ($profiles) { & $describe $profiles } else { 'לא נמצא' }
+            "הוא קיבל את הפרופיל כ-$profileDesc, ואת ה-APK כ-$(& $describe $profmanApks)"
+        } else { 'הארגומנטים שלו לא נמצאו ב-dexopt.log' }
+        if ($profmanFailed) {
+            $productFailed = $true
+            Add-Result "FAIL  profman: $($profmanFailed[0]). $profmanText"
+        } elseif ($merged) {
+            $times = if ($merged.Count -eq 1) { 'פעם אחת' } else { "$($merged.Count) פעמים" }
+            Add-Result "PASS  profman: רץ על $package $times, בלי כשל ($($merged[0])). $profmanText"
+        } elseif ($profmanCommands) {
+            Add-Result "INFO  profman: הופעל על $package, אבל התוצאה שלו לא נמצאה בלוגים שנשמרו. $profmanText"
+        } else {
+            Add-Result "INFO  profman: לא נמצא ל-$package בלוגים שנשמרו. הוא רץ רק כשהמכשיר פנוי ויש פרופיל חדש, ולכן לא נבדק"
+        }
     }
     $script:Report.apps = $appResults
     # סימן לנתיב שעבר דרך דף קוד שאין בו עברית: רצף של סימני שאלה. סימן בלבד, לא הוכחה.
@@ -291,8 +357,9 @@ namespace Hameitarim {
     if ($questionRuns) { Add-Result "INFO  בלוגים של המכשיר יש $questionRuns רצפים של '???'. ייתכן שנתיב עבר דרך דף קוד בלי עברית. כדאי לבדוק ב-gesher-logs" }
 
     # --- 6. כשהמכשיר לא עלה: אותו משתמש, עם TEMP ו-TMP בנתיב ASCII בלבד. הפרופיל, ההתקנה
-    # וה-APK נשארים בנתיבים בעברית. כך נבדק אם הנתיב הזמני הוא הסיבה היחידה, ואם dex2oat מקבל
-    # נתיבים בעברית ב-UTF-8 (#328). התוצאה לא מבטלת את הכשל שלמעלה.
+    # וה-APK נשארים בנתיבים בעברית. כך נבדק אם הנתיב הזמני הוא מה שעוצר את המכשיר, ואם dex2oat
+    # מקבל נתיבים בעברית ב-UTF-8 (#328). התוצאה לא מבטלת את הכשל שלמעלה. השינוי של TEMP ו-TMP
+    # חל על התהליכים שהבדיקה מפעילה מכאן והלאה.
     if ($installed -and $productFailed -and $tmpfileErrno -ne 0) {
         $asciiTemp = Join-Path "$env:SystemDrive\" 'GesherTemp'
         $null = [IO.Directory]::CreateDirectory($asciiTemp)
@@ -300,6 +367,9 @@ namespace Hameitarim {
         $env:TEMP = $asciiTemp; $env:TMP = $asciiTemp
         try {
             $retryApk = Get-ChildItem -LiteralPath (Join-Path $savedTemp 'gesher-e2e') -Filter "$($appList[0])_*.apk" -ErrorAction SilentlyContinue | Select-Object -First 1
+            # ‏tmpfile() שוב, באותו תהליך. ב-26.11 הוא נכשל שוב עם errno 22 גם אחרי השינוי, והמכשיר,
+            # שעולה בתהליכים חדשים, עלה. כנראה ה-CRT שומר את התיקייה הזמנית בקריאה הראשונה שלו
+            # בתהליך. זה לא אומת, ולכן התוצאה רק נרשמת.
             $script:Report.ascii_temp_crt_tmpfile_errno = [Hameitarim.Crt]::TryTmpfile()
             if (-not $retryApk) {
                 Add-Result "INFO  ניסיון עם TEMP בנתיב ASCII: אין APK של $($appList[0]) מה-e2e, ולכן לא נוסה"
@@ -314,7 +384,7 @@ namespace Hameitarim {
                     ForEach-Object { Join-Path $_.FullName 'oat\x86_64\base.vdex' } | Where-Object { Test-Path -LiteralPath $_ })
                 $script:Report.ascii_temp_retry = [ordered]@{ temp = $asciiTemp; exit = $retryExit; vdex = @($retryVdex) }
                 if ($retryExit -eq 0 -and $retryVdex) {
-                    Add-Result "INFO  ניסיון עם TEMP ו-TMP ב-$($asciiTemp): המכשיר עלה, $($appList[0]) הותקן, קומפל ב-dex2oat תחת הנתיב בעברית ($($retryVdex[0])) ונפתח. כלומר הנתיב הזמני הוא מה שעצר את המכשיר"
+                    Add-Result "INFO  ניסיון עם TEMP ו-TMP ב-$($asciiTemp): המכשיר עלה, $($appList[0]) הותקן, dex2oat רץ עליו וכתב base.vdex תחת הנתיב בעברית ($($retryVdex[0])), והוא נפתח. כלומר הנתיב הזמני הוא מה שעצר את המכשיר. שאר הבדיקות לא נוסו כך"
                 } else {
                     $tail = (($retryOut -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
                     Add-Result "INFO  ניסיון עם TEMP ו-TMP ב-$($asciiTemp): נכשל גם כך (קוד $retryExit): $tail"
